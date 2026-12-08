@@ -8,20 +8,20 @@ const {desktopLifecycle}=require('./desktop.cjs');
 const {startTracker}=require('./local-tracker.cjs');
 const {startSessions}=require('./live-sessions.cjs');
 const {startUsageIndex}=require('./usage-index.cjs');
-const {openPrivate}=require('./private-browser.cjs');
+const {openPrivate,openRegular}=require('./private-browser.cjs');
 
-async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,trackLocal=true,openPrivateWindow=openPrivate,usageIndex=null}={}) {
+async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,trackLocal=true,openPrivateWindow=openPrivate,openRegularWindow=openRegular,usageIndex=null}={}) {
   const token=randomBytes(32).toString('hex'); let origin;
   let operation=null;
   let sessions=null,usage=usageIndex;
   const web=path.join(__dirname,'../web');
-  // Sign-in must happen in a private window so an existing ChatGPT session is not reused.
+  // Keep the chosen browser mode for this login, including retries.
   async function openSignIn() {
     const login=manager.login;
     if(!login?.authUrl || !['starting','waiting'].includes(login.status)) return {opened:false,reason:'No sign-in link is available.'};
     let opened;
-    try {opened=await openPrivateWindow(login.authUrl,{profileDir:path.join(manager.root,'browser-profile')});}
-    catch {opened={opened:false,reason:'The private browser window could not be opened.'};}
+    try {opened=login.browserMode==='regular' ? await openRegularWindow(login.authUrl) : await openPrivateWindow(login.authUrl,{profileDir:path.join(manager.root,'browser-profile')});}
+    catch {opened={opened:false,reason:'The sign-in browser could not be opened.'};}
     if(manager.login===login) login.privateWindow=opened;
     return opened;
   }
@@ -68,7 +68,10 @@ async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,tr
         else if(url.pathname==='/api/rename') result=await manager.renameAccount(input.id,input.label);
         else if(url.pathname==='/api/remove') result=await manager.removeAccount(input.id);
         else if(url.pathname==='/api/connect') {
+          const browserMode=input.browserMode??'private';
+          if(!['private','regular'].includes(browserMode)) throw new Error('Choose private or regular browser mode.');
           result=await manager.connect(input.label,input.id);
+          if(manager.login) manager.login.browserMode=browserMode;
           result.privateWindow=await openSignIn();
         }
         else if(url.pathname==='/api/login/cancel') result=await manager.cancelLogin();

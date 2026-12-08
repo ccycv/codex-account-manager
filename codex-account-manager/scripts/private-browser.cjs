@@ -74,3 +74,13 @@ async function openPrivate(url, {profileDir = defaultProfileDir(), browser, runn
   }
 }
 module.exports = {findBrowser, buildPrivateCommand, openPrivate, defaultProfileDir, appDirs, configuredBrowser};
+
+// Use the system default browser and its existing regular profile.
+async function openRegular(url, {runner = execFileAsync, platform = process.platform} = {}) {
+  try {if (new URL(url).protocol !== 'https:') throw new Error();}
+  catch {return {opened:false, reason:'The sign-in link is not valid.'};}
+  if (platform !== 'darwin') return {opened:false, reason:'Automatic sign-in launch currently supports macOS only.'};
+  try {await runner('/usr/bin/open', [url], {timeout:10000}); return {opened:true, browser:'default browser'};}
+  catch {return {opened:false, reason:'The regular browser could not be opened.'};}
+}
+module.exports.openRegular = openRegular;

@@ -58,7 +58,7 @@ const tools=[
   {name:'account_manager_save_current',description:'Save the current ChatGPT login and preserve its refreshed session.',inputSchema:schema({label:{type:'string'}},['label'])},
   {name:'account_manager_rename',description:'Change a saved account display name without changing its login or usage history.',inputSchema:schema({id:{type:'string'},label:{type:'string'}},['id','label'])},
   {name:'account_manager_remove',description:'Remove a saved account and its saved session, retaining local token history. Leaves the active app login, conversations, and previously created backups unchanged. Use only for an account the user asked to remove.',inputSchema:schema({id:{type:'string'}},['id'])},
-  {name:'account_manager_connect',description:'Start ChatGPT sign-in in a private browser window to add or reconnect a saved account, without logging the app out.',inputSchema:schema({label:{type:'string'},id:{type:'string'}},['label'])},
+  {name:'account_manager_connect',description:'Start ChatGPT sign-in in the selected browser mode (private by default) to add or reconnect a saved account, without logging the app out.',inputSchema:schema({label:{type:'string'},id:{type:'string'},browserMode:{type:'string',enum:['private','regular']}},['label'])},
   {name:'account_manager_switch',description:'Validate the destination, gracefully close the desktop app, save the outgoing login, switch, and reopen the app. Use only when the user asks to switch now and knows the app will reopen.',inputSchema:schema({id:{type:'string'},reopen:{type:'boolean',const:true}},['id','reopen'])}
 ];
 async function call(name,args={}) {
