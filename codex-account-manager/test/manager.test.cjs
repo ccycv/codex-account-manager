@@ -163,3 +163,21 @@ test('connect opens a private sign-in window and allows reopening it while waiti
  const blocked=await fetch(app.origin+'/api/save',{method:'POST',headers,body:JSON.stringify({label:'X'})});
  assert.equal(blocked.status,400);
 });
+
+test('regular connect and reconnect preserve browser mode on reopen; invalid mode never starts login',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'account-manager-mode-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ let regular=0,privateCalls=0,connected=[];
+ const manager={root,login:null,publicState(){return {accounts:[],login:this.login};},
+ async connect(label,id){connected.push({label,id});this.login={status:'waiting',authUrl:'https://auth.openai.com/authorize?state=fixture'};return {ok:true};}};
+ const app=await serve({manager,trackLocal:false,openPrivateWindow:async()=>{privateCalls++;return {opened:true};},openRegularWindow:async()=>{regular++;return {opened:true};}});
+ t.after(()=>new Promise(r=>{app.server.closeAllConnections();app.server.close(r);}));
+ const post=(route,data)=>fetch(app.origin+'/api/'+route,{method:'POST',headers:{Authorization:'Bearer '+app.token,'Content-Type':'application/json'},body:JSON.stringify(data)});
+ assert.equal((await post('connect',{label:'Test',browserMode:'invalid'})).status,400);assert.equal(connected.length,0);
+ for(const id of [undefined,'saved-profile']) {
+  manager.login=null;
+  assert.equal((await post('connect',{label:'Test',id,browserMode:'regular'})).status,200);
+  assert.equal(manager.login.browserMode,'regular');assert.equal(connected.at(-1).id,id);
+  assert.equal((await post('login/open',{})).status,200);
+ }
+ assert.equal(regular,4);assert.equal(privateCalls,0);
+});

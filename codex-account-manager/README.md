@@ -14,7 +14,7 @@ In a new Codex thread, ask **Open Account Manager**. The plugin opens a local da
 - Save your current login with a recognizable name.
 - Use **… → Rename account** to change its display name. Credentials, account identity, and usage history are retained.
 - Turn on **Screenshot privacy** at the bottom of the sidebar before sharing a screenshot. Names become Account 1, Account 2, etc.; emails and identifying initials are hidden in both usage views, menus, tooltips, and confirmation dialogs. Turn it off to show identities again. The preference survives reloads at the same dashboard address. This is display privacy; usage figures stay visible.
-- Connect another account with the normal ChatGPT sign-in page, without logging the app out. Sign-in opens in a private window (a dedicated Chrome, Chromium, Brave, Edge, or Vivaldi profile, or a Firefox private window) so your existing ChatGPT cookies are not reused. If no private-mode browser is installed, use the sign-in button as a normal link.
+- Connect another account with the normal ChatGPT sign-in page, without logging the app out. Choose **Private window** or **Regular browser** in both Connect and Reconnect. The dashboard remembers the choice on this browser. Regular uses the system default browser and its existing signed-in accounts. Private is the default and opens a private window (a dedicated Chrome, Chromium, Brave, Edge, or Vivaldi profile, or a Firefox private window) so your existing ChatGPT cookies are not reused. If no private-mode browser is installed, use the sign-in button as a normal link.
 - Refresh per-account usage: all returned limit buckets, remaining percentages, durations, and scheduled reset times.
 - See available reset-credit counts and expiration information separately from usage resets.
 - Use **This Mac / Account-wide** to switch the token table between retained local history and provider-reported usage per saved account across devices. The view selection is remembered in that browser. Account switching remains available under Saved accounts via **Switch & reopen**.
@@ -53,7 +53,7 @@ Switching gracefully quits the desktop app, captures the final outgoing login, m
 - Usage page times are local; the older token tables use UTC calendar dates.
 - Account checks use the installed Codex protocol, with the bundled desktop binary preferred over an older CLI. No inference requests are made. No reset credits are redeemed.
 - Expired/revoked sessions require sign-in again. Unknown API values appear as N/A. Usage older than 2 minutes, or from a failed check, is marked stale. A Pro plan is reported as Pro; the API does not establish a 20x tier label.
-- Safe app quit/reopen currently targets macOS ChatGPT/Codex app bundles. A new login requires completing the browser authentication yourself; Account Manager opens a private-mode browser window when one is available and otherwise falls back to the sign-in link. A live cross-account switch remains to be validated with a second valid account.
+- Safe app quit/reopen currently targets macOS ChatGPT/Codex app bundles. A new login requires completing the browser authentication yourself; Account Manager opens the selected browser mode and otherwise falls back to the sign-in link. A live cross-account switch remains to be validated with a second valid account.
 - Do not run the old rotator alongside this manager to switch accounts; it can restore obsolete credentials independently.
 
 ## Development and verification

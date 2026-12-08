@@ -59,3 +59,13 @@ test('openPrivate falls back safely when no private-mode browser exists',async()
   assert.equal(invalid.opened,false);assert.match(invalid.reason,/not valid/);
   assert.equal((await openPrivate(url,{platform:'linux',browser:chrome,runner:async()=>{}})).opened,false);
 });
+
+test('regular sign-in uses default browser without private flags and rejects non-HTTPS',async()=>{
+ const {openRegular}=require('../scripts/private-browser.cjs');const calls=[];
+ const options={platform:'darwin',runner:async(...args)=>calls.push(args)};
+ assert.equal((await openRegular(url,options)).opened,true);
+ assert.deepEqual(calls[0],['/usr/bin/open',[url],{timeout:10000}]);
+ assert.equal((await openRegular('file:///tmp/test',options)).opened,false);
+ assert.equal(calls.length,1);
+ assert.equal((await openRegular(url,{...options,runner:async()=>{throw new Error(url);}})).reason,'The regular browser could not be opened.');
+});

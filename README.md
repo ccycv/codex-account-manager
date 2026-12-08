@@ -11,7 +11,7 @@ In a new Codex thread, ask **Open Account Manager**. The plugin opens a local da
 - Save your current login with a recognizable name.
 - Use **… → Rename account** to change its display name. Credentials, account identity, and usage history are retained.
 - Turn on **Screenshot privacy** at the bottom of the sidebar before sharing a screenshot. Names become Account 1, Account 2, etc.; emails and identifying initials are hidden in both usage views, menus, tooltips, and confirmation dialogs. Turn it off to show identities again. The preference survives reloads at the same dashboard address. This is display privacy; usage figures stay visible.
-- Connect another account with the normal ChatGPT sign-in page, without logging the app out.
+- Connect another account with the normal ChatGPT sign-in page, without logging the app out. Choose **Private window** or **Regular browser** in Connect or Reconnect. Private is the default; regular uses your default browser and its signed-in accounts. The dashboard remembers the choice after starting sign-in.
 - Refresh per-account usage: all returned limit buckets, remaining percentages, durations, and scheduled reset times.
 - See available reset-credit counts and expiration information separately from usage resets.
 - Use **This Mac / Account-wide** to switch the token table between retained local history and provider-reported usage per saved account across devices. The view selection is remembered in that browser. Account switching remains available under Saved accounts via **Switch & reopen**.
