@@ -1,6 +1,17 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.Usage=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
   const keys=['today','days7','days30','allTime'];
   const localId=a=>a.usage?.accountId?'account:'+a.usage.accountId:'profile:'+a.id;
+  function accountPlan(account){
+    // Login metadata can keep the old tier after paid access ends. Only the
+    // Codex limits snapshot describes access, even if another bucket comes first.
+    const bucket=account?.usage?.buckets?.find(b=>b.id==='codex');
+    const tier=typeof bucket?.planType==='string'?bucket.planType.trim().toLowerCase():'';
+    if(account?.status!=='ready'||!tier||tier==='unknown')return {label:'Plan N/A',ended:false};
+    const title=value=>value.replace(/^pro(lite|max)$/,'pro $1').replace(/[_-]+/g,' ').replace(/\b[a-z]/g,c=>c.toUpperCase());
+    const previous=account.identity?.planType;
+    const ended=tier==='free'&&['go','plus','pro','prolite','promax'].includes(previous);
+    return {label:ended?'Free · '+title(previous)+' ended':title(tier),ended};
+  }
   function rows(state,view){
     if(view==='wide')return state.accounts.map(a=>({id:a.id,label:a.label,email:a.identity?.email,periods:a.tokenPeriods||{},daily:a.tokenUsage?.daily??null,stale:a.tokenStale,error:a.tokenError,account:a}));
     const locals=state.localUsage?.accounts||[];
@@ -43,5 +54,5 @@
     const step=Math.ceil(Math.ceil(target/magnitude)*magnitude);
     return {top:step*3,ticks:[0,step,step*2,step*3],empty:false};
   }
-  return {keys,localId,rows,combined,series,tokenAxis};
+  return {keys,localId,accountPlan,rows,combined,series,tokenAxis};
 });

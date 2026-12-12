@@ -45,7 +45,7 @@ Switching gracefully quits the desktop app, captures the final outgoing login, m
 - No credentials or account metadata are stored in this repository or plugin package.
 - The HTTP service binds only to 127.0.0.1, uses a random bearer capability, validates origin/host, and does not expose credential files. The capability is held in a URL fragment and browser session storage.
 - Account checks use the installed Codex protocol, with the bundled desktop binary preferred over an older CLI. No inference requests are made. No reset credits are redeemed.
-- Expired/revoked sessions require sign-in again. Unknown API values appear as N/A. Usage older than 2 minutes, or from a failed check, is marked stale. A Pro plan is reported as Pro; the API does not establish a 20x tier label.
+- Expired/revoked sessions require sign-in again. Unknown API values appear as N/A. Usage older than 2 minutes, or from a failed check, is marked stale. Plan badges use the latest successful Codex limits check. If the login still says Pro and limits report Free, the dashboard shows **Free · Pro ended**. Failed checks and missing plan data show **Plan N/A**. Codex does not report scheduled cancellations or the reason access ended.
 - Safe app quit/reopen currently targets macOS ChatGPT/Codex app bundles. A new login requires completing the browser authentication yourself. A live cross-account switch remains to be validated with a second valid account.
 - Do not run the old rotator alongside this manager to switch accounts; it can restore obsolete credentials independently.
 

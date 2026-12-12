@@ -9,3 +9,30 @@ test('combined local view includes retained and unassigned history exactly once'
 test('combined account-wide chart deduplicates profiles and uses freshest available history',()=>{const a={id:'a',usage:{accountId:'one'},identity:{email:'a@test'},tokenUsage:{checkedAt:'2026-09-10T00:00:00Z',daily:[{date:'2026-09-09',tokens:10}]}},newer={...a,id:'new',tokenUsage:{checkedAt:'2026-09-10T01:00:00Z',daily:[{date:'2026-09-09',tokens:20}]}},legacy={...a,id:'legacy',usage:null},other={...a,id:'other',identity:{email:'b@test'},usage:{accountId:'two'}};const s={accounts:[a,newer,legacy,other,{id:'missing'}],tokenSummary:{periods:{today:{tokens:null,incomplete:true},days7:{tokens:30},days30:{tokens:30},allTime:{tokens:100}}}};const r=Usage.combined(s,'wide');assert.deepEqual(r.daily,[{date:'2026-09-09',tokens:30}]);assert.deepEqual(r.periods,{today:null,days7:30,days30:30,allTime:100});assert.equal(r.partial,true);assert.equal(Usage.combined({accounts:[{id:'a'}]},'wide').daily,null);});
 
 test('combined chart preserves distinct account IDs sharing an email, matching server totals',()=>{const tokenUsage={checkedAt:'2026-09-10T01:00:00Z',lifetimeTokens:10,daily:[{date:'2026-09-10',tokens:10}]};const accounts=[{id:'a',usage:{accountId:'a'}},{id:'b',usage:{accountId:'b'}},{id:'legacy'}].map(a=>({...a,identity:{email:'same@test'},tokenUsage}));const tokenSummary=require('../scripts/tokens.cjs').tokenSummary(accounts,new Date('2026-09-10T01:00:00Z'));const total=Usage.combined({accounts,tokenSummary},'wide');assert.equal(total.daily[0].tokens,total.periods.today);assert.equal(total.periods.today,30);});
+
+test('Codex limits override an outdated login plan regardless of bucket order',()=>{
+  const {normalizeUsage}=require('../scripts/manager.cjs');
+  const account={status:'ready',identity:{planType:'pro'},usage:normalizeUsage({
+    rateLimitsByLimitId:{spark:{planType:'pro'},codex:{planType:'free'}}
+  })};
+  assert.deepEqual(Usage.accountPlan(account),{label:'Free · Pro ended',ended:true});
+  // A refresh after resubscribing clears the warning even with a Free login.
+  account.identity.planType='free';
+  account.usage=normalizeUsage({rateLimits:{planType:'pro'}});
+  assert.deepEqual(Usage.accountPlan(account),{label:'Pro',ended:false});
+});
+
+test('plan badges distinguish free accounts, paid access and unverified checks',()=>{
+  const plan=(login,tier,status='ready')=>Usage.accountPlan({
+    status,identity:{planType:login},usage:{buckets:[{id:'codex',planType:tier}]}
+  }).label;
+  assert.equal(plan('free','free'),'Free');
+  assert.equal(plan('unknown','free'),'Free');
+  assert.equal(plan('plus','free'),'Free · Plus ended');
+  assert.equal(plan('pro','pro'),'Pro');
+  assert.equal(plan('pro','plus'),'Plus');
+  for(const tier of [null,'','unknown'])assert.equal(plan('pro',tier),'Plan N/A');
+  for(const status of ['reconnect','unavailable'])assert.equal(plan('pro','pro',status),'Plan N/A');
+  assert.equal(Usage.accountPlan({status:'ready',identity:{planType:'pro'},usage:{buckets:[{id:'spark',planType:'free'}]}}).label,'Plan N/A');
+  assert.equal(Usage.accountPlan().label,'Plan N/A');
+});
