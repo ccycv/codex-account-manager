@@ -186,7 +186,9 @@ window.UsagePage=(()=>{
   function renderLimits(){
     const cards=(state?.accounts||[]).map(a=>{
       const card=el('article',null,'u-limit-card'+(a.current?' current':'')),head=el('header');
-      const id=el('div',null,'u-limit-id');id.append(avatar(a,true));const nm=el('div');nm.append(el('strong',name(a)),el('span',email(a)+' · '+accountPlan(a),'u-muted'));id.append(nm);head.append(id);
+      const id=el('div',null,'u-limit-id');id.append(avatar(a,true));const nm=el('div'),detail=el('span',null,'u-muted');
+      detail.textContent=planAndEmail(a);
+      nm.append(el('strong',name(a)),detail);id.append(nm);head.append(id);
       if(a.current)head.append(el('span','Current','u-pill'));else if(a.status==='reconnect')head.append(el('span','Reconnect','u-pill warn'));
       card.append(head);
       const windows=[];for(const b of a.usage?.buckets||[])for(const w of [b.primary,b.secondary].filter(Boolean))windows.push([b,w]);
@@ -230,7 +232,7 @@ window.UsagePage=(()=>{
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&page==='usage')load();});
   const api={show(){render();load();},render(){projectAliases=new Map();render();},onState(){
     if(page!=='usage')return;
-    const sig=JSON.stringify([state?.accounts?.map(a=>[a.id,a.label,a.current,a.usage?.checkedAt,a.status]),state?.operation,privacy]);
+    const sig=JSON.stringify([state?.accounts?.map(a=>[a.id,a.label,a.current,a.usage?.checkedAt,a.status,a.stale,Usage.accountPlan(a).label]),state?.operation,privacy]);
     if(sig===lastState)return;lastState=sig;
     if(opts.measure==='limits')render();else{renderControls();if(data)renderBreakdown();}
   }};
