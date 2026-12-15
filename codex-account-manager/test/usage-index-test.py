@@ -178,6 +178,58 @@ class UsageIndexTests(unittest.TestCase):
         for group in [q['providers'], *q['breakdown'].values(), [v for b in q['series'] for v in b['providers'].values()]]:
             self.assertEqual(sum(r['tokens'] for r in group), q['totals']['tokens'])
 
+    def test_opencode_model_rates_and_cache_accounting(self):
+        r = dict(input=100, cache_read=200, cache_write=0, cache_write_1h=0, output=30)
+        def cost(model):
+            return m.price('opencode', model, None, r)
+        self.assertAlmostEqual(sum(cost('orca/orcacyber-glm-5.3')[:4]), (300+60+150)/1e6)
+        self.assertAlmostEqual(sum(cost('z-ai/glm-5.3-flash')[:4]), (15+6+15)/1e6)
+        self.assertAlmostEqual(sum(cost('anthropic/claude-sonnet-4.6')[:4]), (300+60+450)/1e6)
+        self.assertAlmostEqual(sum(cost('openai/gpt-5.4-2026-03-05')[:4]), (250+50+450)/1e6)
+        self.assertIsNone(cost('gpt-5-unknown'))
+        self.assertIsNone(cost('other/glm-5.3'))
+        self.assertIsNone(cost('hinoki-offensive'))
+        self.assertEqual(sum(cost('beam-free')), 0)
+        r.update(input=272000, cache_write=5)
+        self.assertAlmostEqual(cost('gpt-6-luna')[2], 5*.25/1e6)
+        self.assertIsNone(cost('glm-5.3'))
+
+    def test_opencode_recorded_costs_fallback_and_migration(self):
+        source = self.base / 'opencode.db'
+        tokens = dict(input=100, output=20, reasoning=10, cache=dict(read=200, write=0))
+        with sqlite3.connect(source) as s:
+            s.execute('CREATE TABLE message(id, session_id, time_created, data)')
+            s.execute('CREATE TABLE session_message(id, session_id, time_created, data, type)')
+            for mid, model, cost in [('both','glm-5.3-flash',.5), ('custom','custom',1.25),
+                                     ('missing','unknown',0), ('free','beam-free',0),
+                                     ('discount','glm-5.3',.01), ('fallback','orca/orcacyber-glm-5.3',0)]:
+                s.execute('INSERT INTO message VALUES (?,?,?,?)', (mid,'s',int(NOW*1000)-5000,
+                          json.dumps(dict(role='assistant',modelID=model,tokens=tokens,cost=cost))))
+            s.execute('INSERT INTO session_message VALUES (?,?,?,?,?)', ('both','s',int(NOW*1000)-5000,
+                      json.dumps(dict(model=dict(id='glm-5.3-flash'),tokens=tokens,cost=.000036)), 'assistant'))
+        m.opencode(self.db, source, NOW)
+        # Simulate the old schema with a current source signature and no saved price.
+        self.db.execute('CREATE TABLE old AS SELECT '+','.join(m.COLUMNS[:-1])+' FROM requests')
+        self.db.execute('DROP TABLE requests')
+        self.db.execute('ALTER TABLE old RENAME TO requests')
+        self.db.execute('CREATE UNIQUE INDEX identity ON requests(id)')
+        self.db.execute("DELETE FROM meta WHERE key='opencodePricing'")
+        self.db.commit()
+        for _ in range(2):
+            self.db.close()
+            self.db = m.connect(self.root)
+            m.opencode(self.db, source, NOW)
+            q = self.query(provider='opencode')
+            t = q['totals']
+            self.assertEqual((t['requests'], t['tokens'], t['unpriced']), (6, 1980, 1))
+            self.assertEqual(q['unpricedModels'], ['unknown'])
+            self.assertAlmostEqual(t['costUnsplit'], 1.26)
+            self.assertAlmostEqual(t['cost'], 1.26+.000036+.000510)
+            self.assertAlmostEqual(t['cost'], sum(x['cost'] for x in q['breakdown']['model']))
+            self.assertAlmostEqual(t['cost'], sum(t[k] for k in ('costInput','costRead','costWrite','costOutput','costUnsplit')))
+            self.db.execute("UPDATE meta SET value='stale' WHERE key='pricing'")
+            self.db.commit()
+
     def test_import_between_totals_and_sessions_uses_one_snapshot(self):
         codex_rollout(self.codex / 'sessions/a.jsonl')
         self.run_index()

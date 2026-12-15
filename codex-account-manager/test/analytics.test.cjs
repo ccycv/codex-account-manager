@@ -32,6 +32,7 @@ test('breakdowns rank by the active measure with shares of the total',()=>{
 test('series, type and speed segments follow the measure',()=>{
   const s=A.providerSeries(data,'cost');assert.deepEqual(s.map(x=>[x.id,x.values]),[['claude-code',[40,0,50]],['codex',[0,0,10]]]);
   assert.deepEqual(A.typeSegments(data.totals,'cost').map(x=>x.value),[1,60,9,30]);
+  assert.deepEqual(A.typeSegments({...data.totals,costUnsplit:5},'cost').map(x=>x.value),[1,60,9,30,5]);
   assert.deepEqual(A.typeSegments(data.totals,'tokens').map(x=>x.value),[10,900,40,50]);
   assert.deepEqual(A.speedSegments(data.speeds,'cost').map(x=>x.key),['standard','fast','unknown']);
   assert.deepEqual(A.speedSegments({standard:{cost:1}},'cost').map(x=>x.key),['standard','fast']);

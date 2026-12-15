@@ -23,6 +23,33 @@
     "gpt-5.1": {"short": [1.25, 0.125, null, 10]},
     "gpt-5": {"short": [1.25, 0.125, null, 10]}
   },
+  "opencode": {
+    "checkedAt": "2026-12-15",
+    "sources": [
+      "https://opencode.ai/docs/console/models/",
+      "https://www.orcarouter.ai/models/orcacyber-glm-5.3",
+      "https://www.orcarouter.ai/models/orca/orcacyber-glm-5.3-flash",
+      "https://www.orcarouter.ai/models/orca/orcacyber-zero-1.5",
+      "https://www.orcarouter.ai/models/orca/orcacyber-ultra-1.0"
+    ],
+    "basis": "USD per million tokens for input, cache read, cache write and output. Positive message costs take precedence. Kimi and Beam use the historical OpenCode catalog. Hinoki rates are inferred from message costs and only used for matching splits.",
+    "models": {
+      "beam-free": {"short": [0, 0, 0, 0]},
+      "glm-5.3": {"short": [1.4, 0.26, null, 4.4]},
+      "glm-5.3-flash": {"short": [0.15, 0.03, null, 0.5]},
+      "z-ai/glm-5.3-flash": {"short": [0.15, 0.03, null, 0.5]},
+      "kimi-k2.7-code": {"short": [0.95, 0.19, null, 4]},
+      "minimax-m3": {"short": [0.3, 0.06, null, 1.2], "long": [0.6, 0.12, null, 2.4], "threshold": 512000},
+      "minimax-m2.7": {"short": [0.3, 0.06, 0.375, 1.2]},
+      "qwen3.6-plus": {"short": [0.5, 0.05, 0.625, 3]},
+      "deepseek-v4-pro": {"short": [1.74, 0.145, null, 3.48]},
+      "hinoki-offensive": {"short": [0.8, 0.08, null, 1.2], "splitOnly": true},
+      "orca/orcacyber-glm-5.3": {"short": [3, 0.3, null, 5]},
+      "orca/orcacyber-glm-5.3-flash": {"short": [0.8, 0.15, null, 1.6]},
+      "orca/orcacyber-zero-1.5": {"short": [3, 0.75, null, 7.5]},
+      "orca/orcacyber-ultra-1.0": {"short": [5, 0.75, null, 10]}
+    }
+  },
   "anthropic": {
     "checkedAt": "2026-11-20",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",

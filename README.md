@@ -10,7 +10,8 @@ Choose **Usage → All accounts → All providers → Tokens** for combined acti
 - Claude Code reads `.claude` and `.claude-*` project logs. Content blocks for the same message and request count once. Profiles represent local directories and may share a login.
 - OpenCode reads assistant usage from `~/.local/share/opencode/opencode*.db` in read-only mode. Message IDs shared by the old and new schemas count once. Reasoning is included once in output.
 - Codex attribution uses the local account ledger. Activity with no reliable match, including EasyCLI and OpenCode, remains in the total under an unassigned group. This view depends on available local records and cannot measure apps that expose no supported counters.
-- Cost estimates use the local rate table. Unpriced requests, including OpenCode, contribute tokens and are flagged in Cost. Codex cache writes use the 30-minute estimate.
+- Choose **OpenCode → Cost → Model** to see a per-model estimate. A positive cost recorded by OpenCode takes priority. For a missing or zero amount, the dashboard uses the matching model rate in `scripts/session-pricing.json`, including [OpenCode Console](https://opencode.ai/docs/console/models/) and [OrcaRouter](https://www.orcarouter.ai/models/orcacyber-glm-5.3) rates. Known free models show $0. Unknown rates remain flagged and their tokens still count.
+- A recorded cost without a matching breakdown appears once under **OpenCode · no split**. Estimates exclude subscription charges and can differ from invoices. Codex cache writes use the 30-minute estimate.
 
 ## Use
 
