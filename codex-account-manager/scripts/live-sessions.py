@@ -71,13 +71,12 @@ def consume(line, state, db=None):
     if kind=='turn_context':
         turn=p.get('turn_id')
         if turn and turn!=state['turn']:
-            state.update(turn=turn,turnAt=at,previous=None,status='active')
+            state.update(turn=turn,turnAt=at,status='active')
         state.update(model=p.get('model'),effort=p.get('effort'),at=max(state['at'],at))
         return
     if kind!='event_msg': return
     event=p.get('type')
     if event=='task_started':
-        if p.get('turn_id')!=state['turn']: state['previous']=None
         state.update(turn=p.get('turn_id'),turnAt=stamp(p.get('started_at')) or at,status='active',at=at)
         return
     if event in ('task_complete','turn_aborted'):
@@ -183,6 +182,7 @@ def metrics(db,sid,turn=None):
     totals={k:0 for k in FIELDS};cost=0;unpriced=0;requests=0;models={}
     for model,usage,price in db.execute(q,args):
         u=json.loads(usage);requests+=1
+        price=estimate(model,u)  # Apply current rates to previously indexed requests too.
         for k in FIELDS:totals[k]+=u.get(k,0)
         if price is None:unpriced+=1
         else:cost+=price

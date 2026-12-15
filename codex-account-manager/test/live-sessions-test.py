@@ -22,8 +22,13 @@ class SessionsTests(unittest.TestCase):
   self.token(100000);self.token(100000);self.token(900000);self.token(101100)
   self.token(100000,s=dict(self.s,previous=None,session='fork'))
   self.assertEqual(m.metrics(self.db,'s')['tokens']['total_tokens'],3300);self.assertEqual(m.metrics(self.db,'fork')['requests'],0)
+ def test_turn_start_does_not_repeat_last_usage(self):
+  self.token();self.event('event_msg',dict(type='task_started',turn_id='next'));self.token()
+  self.event('turn_context',dict(turn_id='other',model='gpt-6.3-astra'));self.token()
+  self.assertEqual(m.metrics(self.db,'s')['requests'],1)
+  self.token(2200);self.assertEqual(m.metrics(self.db,'s')['requests'],2)
  def test_model_changes_price_each_request(self):
-  self.token();self.s['model']='gpt-5.6-sol';self.token(2200);u=m.metrics(self.db,'s');self.assertAlmostEqual(u['cost'],.00985+.00394);self.assertEqual(len(u['models']),2)
+  self.token();self.s['model']='gpt-5.6-sol';self.token(2200);u=m.metrics(self.db,'s');self.assertAlmostEqual(u['cost'],.00985+.005425);self.assertEqual(len(u['models']),2)
  def test_missing_price_remains_partial(self):
   self.token();self.s['model']='unknown';self.token(2200);u=m.metrics(self.db,'s');self.assertEqual(u['unpricedRequests'],1);self.assertAlmostEqual(u['cost'],.00985)
  def test_fork_history_and_other_provider_excluded(self):

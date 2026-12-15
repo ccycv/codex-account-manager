@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Per-request usage index for the Usage page: Codex and Claude Code local logs.
+"""Per-request usage index for the Usage page: local coding tool logs.
 
 Stores counters, model names, speed and cost estimates only. Prompt, completion and
 reasoning text are never parsed beyond the usage-bearing records and never persisted.
 Run with a JSON command on stdin: {"cmd": "index"|"query", ...}.
 """
+from contextlib import closing
 import bisect
 import datetime as dt
 import fcntl
@@ -23,7 +24,7 @@ from cachedb import recovering  # noqa: E402
 PRICING = json.loads(Path(__file__).with_name('session-pricing.json').read_text())
 HORIZON = 92 * 86400
 FORMAT = '2'
-PROVIDERS = {'codex': 'Codex', 'claude-code': 'Claude Code'}
+PROVIDERS = {'codex': 'Codex', 'claude-code': 'Claude Code', 'easycli': 'Codex · EasyCLI', 'opencode': 'OpenCode'}
 RANGES = {'24h': (86400, 'hour'), '7d': (7 * 86400, 'hour4'), '30d': (30 * 86400, 'day'), '90d': (90 * 86400, 'day')}
 COLUMNS = ('id', 'provider', 'account', 'at', 'session', 'project', 'model', 'speed', 'input', 'cache_read', 'cache_write',
            'cache_write_1h', 'output', 'reasoning', 'c_input', 'c_read', 'c_write', 'c_output', 'savings', 'priced')
@@ -53,7 +54,8 @@ def rates_for(table, model):
 
 def price(provider, model, speed, r):
     """Return (input, cache read, cache write, output, savings) in USD, or None when a rate is unknown."""
-    if provider == 'codex':
+    if provider == 'opencode': return None  # upstream rates and cache policies vary
+    if provider in ('codex', 'easycli'):
         rates = rates_for(PRICING['models'], model)
         if not rates: return None
         total_input = r['input'] + r['cache_read'] + r['cache_write']
@@ -110,12 +112,16 @@ def connect(root):
 
 
 def reprice(db):
-    rows = db.execute('SELECT id,provider,model,speed,input,cache_read,cache_write,cache_write_1h,output FROM requests').fetchall()
+    rows = db.execute('SELECT id,provider,model,speed,input,cache_read,cache_write,cache_write_1h,output FROM requests ORDER BY rowid')
+    sql = 'UPDATE requests SET c_input=?,c_read=?,c_write=?,c_output=?,savings=?,priced=? WHERE id=?'
     updates = []
     for rid, provider, model, speed, i, cr, cw, cw1, o in rows:
         cost = price(provider, model, speed, dict(input=i, cache_read=cr, cache_write=cw, cache_write_1h=cw1, output=o))
         updates.append((*(cost or (None,) * 5), 1 if cost else 0, rid))
-    db.executemany('UPDATE requests SET c_input=?,c_read=?,c_write=?,c_output=?,savings=?,priced=? WHERE id=?', updates)
+        if len(updates) == 4096:
+            db.executemany(sql, updates)
+            updates.clear()
+    db.executemany(sql, updates)
 
 
 def store(db, provider, account, key, at, session, project, model, speed, r, replace=False):
@@ -132,6 +138,7 @@ def codex_initial(fid):
 
 def codex_line(db, line, state, cutoff):
     # Fast reject of content-bearing lines; only metadata and counters are parsed.
+    if b'"type":"response_item"' in line[:100]: return
     if not any(m in line for m in (b'"session_meta"', b'"turn_context"', b'"token_count"', b'"task_started"')): return
     try: event = json.loads(line)
     except (ValueError, UnicodeDecodeError): return
@@ -147,13 +154,13 @@ def codex_line(db, line, state, cutoff):
     if at < state['created']: return  # copied pre-fork history
     if kind == 'turn_context':
         turn = p.get('turn_id')
-        if turn and turn != state['turn']: state.update(turn=turn, previous=None)
+        if turn: state['turn'] = turn
         if p.get('model'): state['model'] = p.get('model')
         if p.get('cwd') and not state['project']: state['project'] = os.path.basename(str(p['cwd']).rstrip('/'))
         return
     if kind != 'event_msg': return
     if p.get('type') == 'task_started':
-        if p.get('turn_id') and p.get('turn_id') != state['turn']: state.update(turn=p.get('turn_id'), previous=None)
+        if p.get('turn_id'): state['turn'] = p['turn_id']
         return
     if p.get('type') != 'token_count': return
     info = p.get('info') or {}
@@ -161,15 +168,43 @@ def codex_line(db, line, state, cutoff):
     counter = total.get('total_tokens'); n = last.get('total_tokens')
     if type(counter) is not int or counter < 0: return
     previous = state['previous']; state['previous'] = counter
-    if previous == counter or type(n) is not int or not 0 < n <= counter or state['provider'] != 'openai': return
+    # Older saved offsets lack counter_turn. A repeat alone is insufficient
+    # evidence to remove a request unless we observed both turns.
+    previous_turn = state.get('counter_turn', state['turn'])
+    state['counter_turn'] = state['turn']
+    if type(n) is not int or not 0 < n <= counter or state['provider'] not in ('openai', 'easycli'): return
     if at < cutoff: return
+    if previous == counter:
+        # Older versions counted a replay at a turn boundary. Only remove the
+        # exact replay from the derived index, never a similar-sized request.
+        if previous_turn != state['turn']:
+            key = codex_key(state, total)
+            db.execute('DELETE FROM requests WHERE id=? AND at=? AND session=?', (key, at, state['session']))
+        return
     i, cached, write = count(last.get('input_tokens')), count(last.get('cached_input_tokens')), count(last.get('cache_write_input_tokens'))
-    if cached + write > i: return
+    if cached + write > i or not (i or count(last.get('output_tokens'))): return
     # Same identity as the durable ledger, so its account attribution joins exactly.
-    key = hashlib.sha256(json.dumps([state['turn'] or state['session'], total], sort_keys=True).encode()).hexdigest()
+    key = codex_key(state, total)
     r = dict(input=i - cached - write, cache_read=cached, cache_write=write, cache_write_1h=0,
              output=count(last.get('output_tokens')), reasoning=count(last.get('reasoning_output_tokens')))
-    store(db, 'codex', None, key, at, state['session'], state['project'], state['model'], None, r)
+    provider = 'easycli' if state['provider'] == 'easycli' else 'codex'
+    store(db, provider, None, key, at, state['session'], state['project'], state['model'], None, r)
+
+
+def codex_key(state, total):
+    return hashlib.sha256(json.dumps([state['turn'] or state['session'], total], sort_keys=True).encode()).hexdigest()
+
+
+def repair_offsets(db):
+    # Recheck only sessions that could have repeated a request across turns.
+    # Keep cached requests even when their original log has since been removed.
+    if db.execute("SELECT 1 FROM meta WHERE key='turnReplayScan'").fetchone(): return
+    db.execute("""DELETE FROM files WHERE provider='codex' AND json_extract(state,'$.session') IN (
+        SELECT session FROM requests WHERE provider='codex'
+        GROUP BY session,input,cache_read,cache_write,output,reasoning HAVING COUNT(*)>1)""")
+    db.execute("DELETE FROM requests WHERE provider='codex' AND input+cache_read+cache_write+output=0")
+    db.execute("INSERT INTO meta VALUES ('turnReplayScan','1')")
+    db.commit()
 
 
 def claude_line(db, line, state, cutoff):
@@ -203,9 +238,10 @@ def claude_account(home):
     return 'claude:' + (home.name or 'default')
 
 
-def sources(codex_home, claude_homes, now):
+def sources(codex_home, claude_homes, now, extra_homes=()):
     found = []
-    groups = [('codex', None, [codex_home / 'sessions', codex_home / 'archived_sessions'])]
+    groups = [('codex', None, [home / folder for home in dict.fromkeys([codex_home, *extra_homes])
+                               for folder in ('sessions', 'archived_sessions')])]
     groups += [('claude-code', claude_account(h), [h / 'projects']) for h in claude_homes]
     for provider, account, roots in groups:
         for base in roots:
@@ -225,11 +261,12 @@ def sources(codex_home, claude_homes, now):
     return found
 
 
-def index(db, codex_home, claude_homes, budget, now):
+def index(db, codex_home, claude_homes, budget, now, extra_homes=(), opencode_paths=()):
+    repair_offsets(db)
     cutoff = now - HORIZON
     consumed = pending = unreadable = 0
     zstd = True
-    for _, provider, path, stat, account in sources(codex_home, claude_homes, now):
+    for _, provider, path, stat, account in sources(codex_home, claude_homes, now, extra_homes):
         fid = f'{stat.st_dev}:{stat.st_ino}'
         fresh = lambda: codex_initial(fid) if provider == 'codex' else {'session': fid, 'account': account}
         row = db.execute('SELECT offset,state FROM files WHERE id=?', (fid,)).fetchone()
@@ -261,12 +298,55 @@ def index(db, codex_home, claude_homes, budget, now):
         db.execute('INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,?)', (fid, provider, path, offset, json.dumps(state), stat.st_size, stat.st_mtime))
         pending += max(0, stat.st_size - offset)
         db.commit()
+    failed = 0
+    for source in opencode_paths:
+        try:
+            with db: opencode(db, source, now)
+        except (sqlite3.Error, OSError, ValueError):
+            failed += 1
+    db.execute("INSERT OR REPLACE INTO meta VALUES ('openCodeErrors',?)", (str(failed),))
     db.execute('DELETE FROM requests WHERE at<?', (cutoff,))
     db.execute("DELETE FROM files WHERE mtime<?", (cutoff,))
     for key, value in (('pendingBytes', pending), ('scannedAt', time.time()), ('unreadable', unreadable), ('zstd', int(zstd))):
         db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)', (key, str(value)))
     db.commit()
     return {'pendingBytes': pending, 'consumed': consumed}
+
+
+def opencode(db, path, now):
+    """Read both OpenCode schema generations. Migrated messages keep the same ID."""
+    if not path.is_file() or path.is_symlink(): return
+    key_name = 'opencode:' + hashlib.sha256(str(path).encode()).hexdigest()
+    wal = Path(str(path) + '-wal')
+    signature = str((path.stat().st_mtime_ns, wal.stat().st_mtime_ns if wal.exists() else None))
+    if db.execute('SELECT value FROM meta WHERE key=?', (key_name,)).fetchone() == (signature,): return
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=1)) as source:
+        tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        source.execute('BEGIN')
+        for table, sessions, model in [('message', 'session', '$.modelID'), ('session_message', 'session_v2', '$.model.id')]:
+            if table not in tables: continue
+            role = "m.type='assistant'" if table == 'session_message' else "json_extract(m.data,'$.role')='assistant'"
+            directory, join = "''", ''
+            if sessions in tables:
+                directory, join = 's.directory', f'LEFT JOIN {sessions} s ON s.id=m.session_id'
+            sql = f"""SELECT m.id,m.session_id,m.time_created,{directory},json_extract(m.data,'{model}'),
+                          json_extract(m.data,'$.tokens') FROM {table} m {join}
+                          WHERE m.time_created>=? AND {role}"""
+            for mid, sid, created, cwd, name, raw in source.execute(sql, (int((now-HORIZON)*1000),)):
+                if not mid or not raw: continue
+                u = json.loads(raw)
+                if not isinstance(u, dict): continue
+                cache = u['cache'] if isinstance(u.get('cache'), dict) else {}
+                # OpenCode records reasoning separately from visible output.
+                reasoning = count(u.get('reasoning'))
+                r = dict(input=count(u.get('input')), cache_read=count(cache.get('read')),
+                         cache_write=count(cache.get('write')), cache_write_1h=0,
+                         output=count(u.get('output')) + reasoning, reasoning=reasoning)
+                if not any(r.values()): continue
+                key = hashlib.sha256(('opencode:' + mid).encode()).hexdigest()
+                store(db, 'opencode', None, key, created/1000, sid, os.path.basename((cwd or '').rstrip('/')),
+                      name if isinstance(name, str) else None, None, r, replace=True)
+        db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)', (key_name, signature))
 
 
 def buckets(span, unit, now):
@@ -279,8 +359,9 @@ def buckets(span, unit, now):
     size = 3600 if unit == 'hour' else 4 * 3600
     hour = local.replace(minute=0, second=0, microsecond=0)
     if unit == 'hour4': hour -= dt.timedelta(hours=hour.hour % 4)
-    n = span // size
-    return [(hour - dt.timedelta(seconds=size * i)).timestamp() for i in reversed(range(n))], size
+    # Fixed elapsed hours, including both partial clock intervals and DST transitions.
+    end = hour.timestamp()
+    return [end - i * size for i in reversed(range(span // size + 1))], size
 
 
 def empty():
@@ -304,7 +385,7 @@ def query(db, ledger_path, params, now):
     provider = params.get('provider') if params.get('provider') in PROVIDERS else 'all'
     account = params.get('account') or 'all'
     starts, size = buckets(span, unit, now)
-    start = starts[0]
+    start = now - span if unit != 'day' else starts[0]
     attached = False
     if ledger_path and Path(ledger_path).exists():
         try:
@@ -317,16 +398,20 @@ def query(db, ledger_path, params, now):
     where, args = ['r.at>=?', 'r.at<=?'], [start, now]
     if provider != 'all': where.append('r.provider=?'); args.append(provider)
     if account != 'all':
-        where.append("r.provider='claude-code'" if account.startswith('claude:') else "r.provider='codex'")
         where.append(f'{account_expr}=?'); args.append(account)
     sql_where = ' AND '.join(where)
     measures = ('COUNT(*),SUM(r.input),SUM(r.cache_read),SUM(r.cache_write),SUM(r.output),SUM(r.reasoning),'
                 'TOTAL(r.c_input),TOTAL(r.c_read),TOTAL(r.c_write),TOTAL(r.c_output),TOTAL(r.savings),'
                 'SUM(r.priced=0),SUM(CASE WHEN r.priced=0 THEN r.input+r.cache_read+r.cache_write+r.output ELSE 0 END)')
-    rows = db.execute(f'''SELECT r.provider,CAST(r.at/900 AS INTEGER),r.model,{account_expr},r.project,COALESCE(r.speed,'unknown'),{measures}
-                          FROM requests r {join} WHERE {sql_where}
-                          GROUP BY 1,2,3,4,5,6''', args).fetchall()
-    sessions = dict(db.execute(f'SELECT r.provider,COUNT(DISTINCT r.session) FROM requests r {join} WHERE {sql_where} GROUP BY 1', args).fetchall())
+    # Keep request and session counts on the same snapshot during a background import.
+    db.execute('SAVEPOINT usage_counts')
+    try:
+        rows = db.execute(f'''SELECT r.provider,CAST(r.at/900 AS INTEGER),r.model,{account_expr},r.project,COALESCE(r.speed,'unknown'),{measures}
+                              FROM requests r {join} WHERE {sql_where}
+                              GROUP BY 1,2,3,4,5,6''', args).fetchall()
+        sessions = dict(db.execute(f'SELECT r.provider,COUNT(DISTINCT r.session) FROM requests r {join} WHERE {sql_where} GROUP BY 1', args).fetchall())
+    finally:
+        db.execute('RELEASE usage_counts')
     total = empty(); by_provider = {}; series = [{'t': t, 'providers': {}} for t in starts]
     groups = {'model': {}, 'account': {}, 'project': {}}; speeds = {}
     unpriced_models = set()
@@ -359,8 +444,9 @@ def query(db, ledger_path, params, now):
         series=series, speeds=speeds,
         breakdown=dict(model=ranked('model'), account=ranked('account'), project=ranked('project')),
         unpricedModels=sorted(unpriced_models), accounts=accounts,
+        otherAccounts=[p for (p,) in db.execute("SELECT DISTINCT provider FROM requests WHERE provider IN ('easycli','opencode') ORDER BY provider")],
         claudeAccounts=[a for (a,) in db.execute("SELECT DISTINCT account FROM requests WHERE provider='claude-code' AND account IS NOT NULL ORDER BY account")],
-        index=dict(pendingBytes=int(meta.get('pendingBytes', 0)), scannedAt=float(meta.get('scannedAt', 0)),
+        index=dict(openCodeErrors=int(meta.get('openCodeErrors', 0)), pendingBytes=int(meta.get('pendingBytes', 0)), scannedAt=float(meta.get('scannedAt', 0)),
                    unreadable=int(meta.get('unreadable', 0)), zstd=meta.get('zstd', '1') == '1',
                    oldest=oldest, horizonDays=HORIZON // 86400),
         pricing=dict(openai=dict(checkedAt=PRICING['checkedAt'], source=PRICING['source']),
@@ -390,7 +476,8 @@ def main():
     with open(root / 'index.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         homes = data.get('claudeHomes') or ([data['claudeHome']] if data.get('claudeHome') else [])
-        print(json.dumps(run(lambda db: index(db, Path(data['codexHome']), [Path(h) for h in homes], data.get('budget', 256 * 1024 * 1024), now))))
+        print(json.dumps(run(lambda db: index(db, Path(data['codexHome']), [Path(h) for h in homes], data.get('budget', 256 * 1024 * 1024), now,
+            [Path(h) for h in data.get('extraHomes', [])], [Path(p) for p in data.get('openCodePaths', [])]))))
 
 
 if __name__ == '__main__': main()

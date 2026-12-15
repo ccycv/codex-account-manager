@@ -1,5 +1,5 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.Analytics=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
-  const PROVIDERS={'claude-code':{name:'Claude Code',color:'#d97757'},codex:{name:'Codex',color:'#ededed'}};
+  const PROVIDERS={easycli:{name:'Codex · EasyCLI',color:'#68a9e3'},opencode:{name:'OpenCode',color:'#6fc5a3'},'claude-code':{name:'Claude Code',color:'#d97757'},codex:{name:'Codex',color:'#ededed'}};
   function money(n,{cents=true}={}){
     if(n==null||!Number.isFinite(n))return 'N/A';
     if(n>0&&n<0.01)return '< $0.01';
@@ -8,7 +8,7 @@
   }
   function compact(n){
     if(n==null||!Number.isFinite(n))return 'N/A';if(n===0)return '0';
-    for(const [value,suffix]of [[1e12,'T'],[1e9,'B'],[1e6,'M'],[1e3,'K']])if(Math.abs(n)>=value){const v=n/value;return v.toFixed(v>=100?0:v>=10?1:2).replace(/\.?0+$/,'')+suffix;}
+    for(const [value,suffix]of [[1e12,'T'],[1e9,'B'],[1e6,'M'],[1e3,'K']])if(Math.abs(n)>=value){const v=n/value;return String(Number(v.toFixed(v>=100?0:v>=10?1:2)))+suffix;}
     return String(Math.round(n));
   }
   function percent(part,whole){if(!whole)return '0%';const p=part/whole*100;return (p>0&&p<0.1?'< 0.1':p.toFixed(1))+'%';}
