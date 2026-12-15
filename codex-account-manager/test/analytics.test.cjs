@@ -4,6 +4,7 @@ const A=require('../web/analytics.js'),{params}=require('../scripts/usage-index.
 test('money and token formatting stay compact and honest about tiny values',()=>{
   assert.equal(A.money(1656.15),'$1,656.15');assert.equal(A.money(0.004),'< $0.01');assert.equal(A.money(null),'N/A');
   assert.equal(A.compact(4.89e9),'4.89B');assert.equal(A.compact(13.6e6),'13.6M');assert.equal(A.compact(185e6),'185M');assert.equal(A.compact(0),'0');
+  assert.equal(A.compact(100e6),'100M');assert.equal(A.compact(230e9),'230B');assert.equal(A.compact(10e6),'10M');
   assert.equal(A.percent(1602.82,1656.15),'96.8%');assert.equal(A.percent(1,100000),'< 0.1%');assert.equal(A.percent(1,0),'0%');
 });
 test('axes use three round intervals that cover the data',()=>{
@@ -39,6 +40,7 @@ test('series, type and speed segments follow the measure',()=>{
 test('usage query parameters accept only the fixed vocabulary',()=>{
   assert.deepEqual(params({range:'7d',provider:'codex',account:'account:abc-1'}),{range:'7d',provider:'codex',account:'account:abc-1'});
   assert.deepEqual(params({range:'1y',provider:'x',account:"'; DROP TABLE"}),{range:'24h',provider:'all',account:'all'});
+  for(const key of ['easycli','opencode'])assert.deepEqual(params({provider:key,account:key}),{range:'24h',provider:key,account:key});
   assert.equal(params({account:'claude:.claude-02'}).account,'claude:.claude-02');
 });
 test('usage endpoint requires the dashboard capability and passes validated parameters',async t=>{

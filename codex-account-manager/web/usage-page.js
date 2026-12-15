@@ -1,5 +1,5 @@
 'use strict';
-// Usage page: cost / tokens / limits across Codex and Claude Code. Shares helpers and
+// Usage page: cost / tokens / limits across local coding tools. Shares helpers and
 // state with app.js (classic scripts share one global scope).
 window.UsagePage=(()=>{
   const A=Analytics,ns='http://www.w3.org/2000/svg';
@@ -18,12 +18,14 @@ window.UsagePage=(()=>{
     s.style.color=A.PROVIDERS[provider]?.color||'#999';s.append(p);return s;
   }
   const fmt=v=>opts.measure==='tokens'?A.compact(v):A.money(v);
-  const otherFmt=(row)=>opts.measure==='tokens'?A.money(row.cost):A.compact(row.tokens);
+  const costLabel=row=>row.requests&&row.unpriced===row.requests?'No rate':A.money(row.cost);
+  const otherFmt=(row)=>opts.measure==='tokens'?costLabel(row):A.compact(row.tokens);
   function claudeName(key){
     const list=data?.claudeAccounts||[],i=list.indexOf(key),dir=key.slice(7);
     return privacy?'Claude profile '+(i+1||''):'Claude Code · ~/'+dir;
   }
   function accountName(key){
+    if(key==='easycli'||key==='opencode')return A.PROVIDERS[key].name+' · Unassigned';
     if(key==='claude-code')return 'Claude Code';
     if(key.startsWith('claude:'))return claudeName(key);
     if(key==='unassigned')return privacy?'Unassigned history':'Unassigned Codex history';
@@ -58,13 +60,17 @@ window.UsagePage=(()=>{
     $('u-provider').value=opts.provider;$('u-provider').disabled=opts.measure==='limits'||opts.account!=='all';
     const options=[['all','All accounts']];
     const ids=new Set();
-    for(const a of state?.accounts||[]){const id=Usage.localId(a);ids.add(id);options.push([id,name(a)]);}
+    for(const a of state?.accounts||[]){const id=Usage.localId(a);if(ids.has(id))continue;ids.add(id);options.push([id,name(a)]);}
     for(const a of data?.accounts||[])if(!ids.has(a.id)){ids.add(a.id);options.push([a.id,accountName(a.id)]);}
     options.push(['unassigned',privacy?'Unassigned history':'Unassigned Codex history']);
     for(const key of data?.claudeAccounts||[])options.push([key,claudeName(key)]);
+    for(const key of data?.otherAccounts||[])options.push([key,accountName(key)]);
     const sig=JSON.stringify(options),select=$('u-account');
     if(select.dataset.signature!==sig){select.replaceChildren(...options.map(([v,l])=>{const o=el('option',l);o.value=v;return o;}));select.dataset.signature=sig;}
-    if(!options.some(([v])=>v===opts.account))opts.account='all';
+    if(data&&!options.some(([v])=>v===opts.account)){
+      set('account','all');
+      if(data.account!=='all'){data=null;load();}
+    }
     select.value=opts.account;select.disabled=opts.measure==='limits';
     $('u-group-time').textContent=data?.bucket==='day'?'Day':data?.bucket==='hour4'?'4 hours':'Hour';
   }
@@ -72,23 +78,25 @@ window.UsagePage=(()=>{
     const s=$('u-status'),idx=data?.index;let text='';
     if(error)text=privacy?'Usage could not be loaded.':error;
     else if(!data&&loading)text='Reading local usage…';
-    else if(!data)text='Building the usage index from local Codex and Claude Code logs…';
+    else if(!data)text='Building the usage index from local coding tools…';
+    else if(idx?.openCodeErrors)text='Some OpenCode usage could not be read. Totals may be incomplete.';
     else if(idx?.pendingBytes)text=`Importing local history · ${A.compact(idx.pendingBytes)}B left. Totals grow as older logs are read.`;
     else if(idx&&!idx.zstd)text='Older compressed Codex logs need Node.js 22.15 or newer to read. Recent logs are included.';
     else if(data.indexError)text=data.indexError;
+    else if(opts.measure==='cost'&&data.totals.unpriced)text='Partial estimate · '+full(data.totals.unpriced)+' requests have no rate. Their tokens are included.';
     s.hidden=!text;s.textContent=text;s.className='u-status'+(error?' error':'');
   }
 
   function renderSummary(){
     const t=data.totals,provs=[...data.providers].sort((a,b)=>A.value(b,opts.measure)-A.value(a,opts.measure)),total=opts.measure==='tokens'?t.tokens:t.cost;
-    $('u-total').textContent=opts.measure==='tokens'?A.compact(total):A.money(total);
+    $('u-total').textContent=opts.measure==='tokens'?A.compact(total):costLabel(t);
     $('u-total').title=opts.measure==='tokens'?full(total)+' processed tokens':'API-equivalent estimate';
     $('u-total-note').textContent=`${full(t.sessions)} session${t.sessions===1?'':'s'} · ${opts.measure==='tokens'?full(t.requests)+' requests':'API estimate'}`;
     const items=provs.map(p=>{
       const li=el('li'),line=el('div',null,'u-prov-line'),dot=el('span',null,'u-dot');dot.style.background=A.PROVIDERS[p.id]?.color;
       const nm=el('span',null,'u-prov-name');nm.append(glyph(p.id),el('span',p.name),el('small',`${full(p.sessions)} session${p.sessions===1?'':'s'}`));
-      line.append(dot,nm,el('strong',fmt(A.value(p,opts.measure))));
-      const sub=el('div',`${A.percent(A.value(p,opts.measure),total)} of ${opts.measure==='tokens'?'tokens':'cost'} · ${opts.measure==='tokens'?A.money(p.cost):A.compact(p.tokens)+' tokens'}`,'u-prov-sub');
+      line.append(dot,nm,el('strong',opts.measure==='tokens'?A.compact(p.tokens):costLabel(p)));
+      const sub=el('div',`${A.percent(A.value(p,opts.measure),total)} of ${opts.measure==='tokens'?'tokens':'cost'} · ${opts.measure==='tokens'?costLabel(p):A.compact(p.tokens)+' tokens'}`,'u-prov-sub');
       li.append(line,sub);return li;});
     if(!items.length)items.push(el('li','No usage recorded in this period.','u-empty'));
     $('u-providers').replaceChildren(...items);
@@ -165,8 +173,8 @@ window.UsagePage=(()=>{
       const cell=el('td',null,'u-name'),label=el('div',null,'u-name-line');
       if(r.provider)label.append(glyph(r.provider));label.append(el('span',rowName(r)));
       const bar=el('i',null,'u-share-bar');bar.style.width=Math.max(3,r.relative*65)+'%';bar.style.background=A.PROVIDERS[r.provider]?.color||'#8a8a8a';
-      cell.append(label,bar);cell.title=rowName(r)+(r.unpriced?` · ${full(r.unpriced)} request${r.unpriced===1?'':'s'} without a published rate`:'');tr.append(cell);
-      const main=el('td',fmt(A.value(r,opts.measure)),'num');if(opts.measure==='cost'&&r.unpriced&&!r.cost)main.textContent='No rate';
+      cell.append(label,bar);cell.title=rowName(r)+(r.unpriced?` · ${full(r.unpriced)} request${r.unpriced===1?'':'s'} without a local rate`:'');tr.append(cell);
+      const main=el('td',fmt(A.value(r,opts.measure)),'num');if(opts.measure==='cost')main.textContent=costLabel(r);
       tr.append(main,el('td',A.percent(A.value(r,opts.measure),opts.measure==='tokens'?data.totals.tokens:data.totals.cost),'num u-muted'),el('td',otherFmt(r),'num u-muted'));
       return tr;});
     if(!trs.length){const tr=el('tr'),td=el('td','No usage in this period.','u-empty');td.colSpan=5;tr.append(td);trs.push(tr);}
@@ -175,10 +183,10 @@ window.UsagePage=(()=>{
   }
   function renderFoot(){
     const notes=['API-equivalent estimate at Standard list prices, not a subscription bill.',
-      `Rates: OpenAI and Claude API, checked ${new Date(data.pricing.openai.checkedAt+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}.`,
+      `OpenAI rates checked ${new Date(data.pricing.openai.checkedAt+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}. Claude rates checked ${data.pricing.anthropic.checkedAt}.`,
       'Codex logs do not record Fast mode, so Codex requests use Standard rates.',
-      'Local time. Reads this Mac’s Codex and Claude Code logs from the last 90 days; prompts are never stored.'];
-    if(data.unpricedModels.length)notes.push('No published rate for: '+data.unpricedModels.join(', ')+'. Their tokens count, their cost does not.');
+      'Local time. Includes Codex, Codex via EasyCLI, Claude Code profiles and OpenCode on this Mac. Unassigned usage counts toward the total.'];
+    if(data.unpricedModels.length)notes.push('No local rate for '+data.unpricedModels.join(', ')+'. Their tokens count, their cost does not.');
     if(data.index?.unreadable)notes.push(`${data.index.unreadable} compressed log${data.index.unreadable===1?'':'s'} could not be read.`);
     $('u-foot').textContent=notes.join(' ');
   }

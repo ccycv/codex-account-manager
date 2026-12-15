@@ -2,14 +2,24 @@
 
 A local Codex plugin and dashboard for multiple user-owned ChatGPT accounts. Source is in `codex-account-manager/`; the personal installed source is `~/plugins/codex-account-manager`.
 
+## Local Usage totals
+
+Choose **Usage → All accounts → All providers → Tokens** for combined activity on this Mac. The 24-hour and 7-day filters use elapsed time. The 30-day and 90-day charts use local calendar days including today. Account-wide reports and summaries from clients such as T3 are excluded from this local count.
+
+- Codex reads active and archived logs, including compressed rollouts, from the configured home and local `.codex` and `.codex-*` profiles. OpenAI and EasyCLI requests are shown separately. Repeated counters across turn boundaries and copies of the same turn count once.
+- Claude Code reads `.claude` and `.claude-*` project logs. Content blocks for the same message and request count once. Profiles represent local directories and may share a login.
+- OpenCode reads assistant usage from `~/.local/share/opencode/opencode*.db` in read-only mode. Message IDs shared by the old and new schemas count once. Reasoning is included once in output.
+- Codex attribution uses the local account ledger. Activity with no reliable match, including EasyCLI and OpenCode, remains in the total under an unassigned group. This view depends on available local records and cannot measure apps that expose no supported counters.
+- Cost estimates use the local rate table. Unpriced requests, including OpenCode, contribute tokens and are flagged in Cost. Codex cache writes use the 30-minute estimate.
+
 ## Use
 
 The dashboard opens on **Usage**: a black graphite page with a breadcrumb filter (**Usage / account / provider**), time ranges (**Past 24h, 7 days, 30 days, 90 days**) and three views (**Cost, Tokens, Limits**). The sidebar keeps the searchable saved accounts and navigates between **Usage**, **Accounts & limits** (the per-account quota, reset credits, token chart, and comparison table) and **Live sessions**. Selecting a row only changes the account being inspected. **Switch & reopen** explicitly changes Codex’s active login. Chart controls cover Today, 7 days, 30 days, and available all-time history; long histories are grouped into date buckets with exact counts in chart tooltips. Reset-credit redemption remains in Codex’s account menu.
 
 In a new Codex thread, ask **Open Account Manager**. The plugin opens a local dashboard where you can:
 
-- See **what your local AI coding usage would cost at API rates**, for Codex and Claude Code together: total and per provider (sessions, share, tokens), an hourly, 4-hour, or daily chart with hover details, totals (processed, cached input, uncached input, output, cache savings), **cost by type** (input, cache read, cache write, output), **cost by speed** (Standard, Fast with its premium, and Codex requests whose speed is not recorded), and a ranked **breakdown by model, account, project, or time**. **Tokens** shows the same page measured in tokens. **Limits** shows each saved account’s Codex quota windows, reset times, and reset credits.
-- Filter by account: each saved Codex account (attributed from the local ledger), unassigned Codex history, and each Claude Code profile directory (`~/.claude`, `~/.claude-02`, …). Filter by provider: Codex or Claude Code.
+- See **what your local AI coding usage would cost at API rates**, across supported local tools: total and per provider (sessions, share, tokens), an hourly, 4-hour, or daily chart with hover details, totals (processed, cached input, uncached input, output, cache savings), **cost by type** (input, cache read, cache write, output), **cost by speed** (Standard, Fast with its premium, and Codex requests whose speed is not recorded), and a ranked **breakdown by model, account, project, or time**. **Tokens** shows the same page measured in tokens. **Limits** shows each saved account’s Codex quota windows, reset times, and reset credits.
+- Filter by account: each saved Codex account (attributed from the local ledger), unassigned Codex history, and each Claude Code profile directory (`~/.claude`, `~/.claude-02`, …). Provider filters include Codex, Claude Code, Codex via EasyCLI and OpenCode.
 
 - Save your current login with a recognizable name.
 - Use **… → Rename account** to change its display name. Credentials, account identity, and usage history are retained.

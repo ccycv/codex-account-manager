@@ -2,6 +2,16 @@
 
 A local Codex plugin and dashboard for multiple user-owned ChatGPT accounts. Source is in `codex-account-manager/`; the personal installed source is `~/plugins/codex-account-manager`.
 
+## Local Usage totals
+
+Choose **Usage → All accounts → All providers → Tokens** for combined activity on this Mac. The 24-hour and 7-day filters use elapsed time. The 30-day and 90-day charts use local calendar days including today. Account-wide reports and summaries from clients such as T3 are excluded from this local count.
+
+- Codex reads active and archived logs, including compressed rollouts, from the configured home and local `.codex` and `.codex-*` profiles. OpenAI and EasyCLI requests are shown separately. Repeated counters across turn boundaries and copies of the same turn count once.
+- Claude Code reads `.claude` and `.claude-*` project logs. Content blocks for the same message and request count once. Profiles represent local directories and may share a login.
+- OpenCode reads assistant usage from `~/.local/share/opencode/opencode*.db` in read-only mode. Message IDs shared by the old and new schemas count once. Reasoning is included once in output.
+- Codex attribution uses the local account ledger. Activity with no reliable match, including EasyCLI and OpenCode, remains in the total under an unassigned group. This view depends on available local records and cannot measure apps that expose no supported counters.
+- Cost estimates use the local rate table. Unpriced requests, including OpenCode, contribute tokens and are flagged in Cost. Codex cache writes use the 30-minute estimate.
+
 ## Use
 
 The dashboard follows the selected Focus concept: a dark graphite two-pane layout with green accents, searchable saved accounts on the left, and the selected account’s quota, reset credits, token chart, and comparison table on the right. Selecting a row only changes the account being inspected. **Switch & reopen** explicitly changes Codex’s active login. Chart controls cover Today, 7 days, 30 days, and available all-time history; long histories are grouped into date buckets with exact counts in chart tooltips. Reset-credit redemption remains in Codex’s account menu.
@@ -79,4 +89,4 @@ The reader includes up to 100 sessions whose files were updated in the last seve
 
 Historical session data imports in bounded batches into `~/.codex-account-manager/live-sessions/sessions.sqlite`. Tail events make recent turn counters available before backfill finishes, and event IDs deduplicate the historical pass, forks and backup rollouts. The independent durable account-usage ledger is not changed. No prompts, completions or reasoning text are persisted by the session reader; titles and project names come from local app metadata.
 
-Costs use the current Standard API USD rates in `scripts/session-pricing.json`, verified on September 10, 2026 against [OpenAI pricing](https://developers.openai.com/api/docs/pricing). The estimate separates uncached input, cache reads, cache writes and output, applying long-context rates per request. Reasoning output is already part of output and is not billed twice. Unknown rates are N/A or explicitly partial. Costs exclude tool fees, Fast mode and regional surcharges and are **not subscription charges or a historical billing statement**. Rates are a dated local snapshot, not fetched automatically.
+Costs use the current Standard API USD rates in `scripts/session-pricing.json`, updated on December 15, 2026 against [OpenAI pricing](https://developers.openai.com/api/docs/pricing). The estimate separates uncached input, cache reads, cache writes and output, applying long-context rates per request. Reasoning output is already part of output and is not billed twice. Unknown rates are N/A or explicitly partial. Costs exclude tool fees, Fast mode and regional surcharges and are **not subscription charges or a historical billing statement**. Rates are a dated local snapshot, not fetched automatically.

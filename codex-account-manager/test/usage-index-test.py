@@ -105,7 +105,10 @@ class UsageIndexTests(unittest.TestCase):
         q = self.query(range='30d')
         self.assertEqual((len(q['series']), q['bucket']), (30, 'day'))
         self.assertEqual(sum(sum(p['requests'] for p in b['providers'].values()) for b in q['series']), 2)
-        self.assertEqual((len(self.query(range='24h')['series']), len(self.query(range='7d')['series'])), (24, 42))
+        for period, hours in [('24h', 24), ('7d', 168)]:
+            view = self.query(range=period)
+            self.assertEqual(view['end']-view['start'], hours*3600)
+            self.assertLessEqual(view['series'][0]['t'], view['start'])
 
     def test_account_filter_uses_ledger_attribution_and_claude_profiles(self):
         codex_rollout(self.codex / 'sessions' / 'a.jsonl')
@@ -124,6 +127,73 @@ class UsageIndexTests(unittest.TestCase):
         self.assertEqual((q['totals']['requests'], q['providers'][0]['id']), (1, 'claude-code'))
         self.assertEqual(m.query(self.db, str(ledger), dict(range='24h', account='unassigned'), NOW)['totals']['requests'], 0)
         self.assertEqual(sorted(m.query(self.db, str(ledger), {}, NOW)['claudeAccounts']), ['claude:.claude', 'claude:.claude-02'])
+
+    def test_migrated_replays_across_turns_and_archived_copies(self):
+        path = self.codex / 'sessions' / 'a.jsonl'
+        codex_rollout(path)
+        lines = path.read_text().splitlines(True)
+        turn = lines[1].replace('s1-t0', 's1-t1')
+        replay = json.loads(lines[2])
+        replay['timestamp'] = iso(NOW-300)
+        with path.open('a') as f: f.write(turn + json.dumps(replay) + '\n')
+        self.run_index()
+        self.assertEqual(self.query()['totals']['requests'], 1)
+        # Reproduce the old index with both rows already stored.
+        state = dict(m.codex_initial('s1'), provider='openai', turn='s1-t1')
+        m.codex_line(self.db, json.dumps(replay).encode(), state, 0)
+        self.db.execute("DELETE FROM meta WHERE key='turnReplayScan'")
+        self.assertEqual(self.query()['totals']['requests'], 2)
+        self.run_index()
+        self.assertEqual(self.query()['totals']['requests'], 1)
+        replay['payload']['info']['total_token_usage']['total_tokens'] *= 2
+        with path.open('a') as f: f.write(json.dumps(replay) + '\n')
+        (self.codex / 'archived_sessions').mkdir()
+        shutil.copy(path, self.codex / 'archived_sessions/copy.jsonl')
+        self.run_index()
+        self.assertEqual(self.query()['totals']['tokens'], 2200)
+
+    def test_all_tools_and_accounts_reconcile_with_duplicates_and_rolling_boundary(self):
+        extra = self.base / '.codex-easycli'
+        codex_rollout(extra / 'sessions/a.jsonl', session='easy', provider='easycli')
+        codex_rollout(self.codex / 'sessions/a.jsonl', turns=((NOW-86401, 500, 300, 10), (NOW-86395, 1000, 100, 100)))
+        (self.claude / 'projects/p/a.jsonl').write_text(claude_line('1', NOW-100) * 3)
+        source = self.base / 'opencode.db'
+        with sqlite3.connect(source) as s:
+            s.execute('CREATE TABLE message(id, session_id, time_created, data)')
+            s.execute('CREATE TABLE session_message(id, session_id, time_created, data, type)')
+            tokens = dict(input=3, output=7, reasoning=2, cache=dict(read=10, write=1))
+            for mid in ['legacy', 'both']:
+                s.execute('INSERT INTO message VALUES (?,?,?,?)', (mid,'s',int(NOW*1000)-5000,
+                          json.dumps(dict(role='assistant',modelID='demo', tokens=tokens))))
+            for mid in ['both', 'new']:
+                s.execute('INSERT INTO session_message VALUES (?,?,?,?,?)', (mid,'s',int(NOW*1000)-5000,
+                          json.dumps(dict(model=dict(id='demo'), tokens=tokens)), 'assistant'))
+        for _ in range(2):
+            m.index(self.db, self.codex, [self.claude], 10**9, NOW, [extra, self.codex], [source])
+        q = self.query()
+        self.assertEqual(q['totals']['tokens'], 2200+1260+3*23)
+        self.assertEqual(q['totals']['requests'], 6)
+        self.assertEqual(self.query(account='easycli')['totals']['tokens'],1100)
+        self.assertEqual(self.query(provider='opencode')['totals']['tokens'],69)
+        for group in [q['providers'], *q['breakdown'].values(), [v for b in q['series'] for v in b['providers'].values()]]:
+            self.assertEqual(sum(r['tokens'] for r in group), q['totals']['tokens'])
+
+    def test_import_between_totals_and_sessions_uses_one_snapshot(self):
+        codex_rollout(self.codex / 'sessions/a.jsonl')
+        self.run_index()
+        writer = m.connect(self.root)
+        def append_session(sql):
+            if 'COUNT(DISTINCT r.session)' in sql:
+                m.claude_line(writer, claude_line('new', NOW-10).encode(), {'session':'c1'}, 0)
+                writer.commit()
+        self.db.set_trace_callback(append_session)
+        try:
+            snapshot = self.query()['totals']
+        finally:
+            self.db.set_trace_callback(None)
+            writer.close()
+        self.assertEqual((snapshot['requests'], snapshot['sessions']), (1, 1))
+        self.assertEqual(self.query()['totals']['sessions'], 2)
 
     def test_repricing_follows_pricing_changes(self):
         codex_rollout(self.codex / 'sessions' / 'a.jsonl'); self.run_index()
