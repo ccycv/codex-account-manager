@@ -11,7 +11,9 @@ import datetime as dt
 import fcntl
 import hashlib
 import json
+import math
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -27,7 +29,7 @@ FORMAT = '2'
 PROVIDERS = {'codex': 'Codex', 'claude-code': 'Claude Code', 'easycli': 'Codex · EasyCLI', 'opencode': 'OpenCode'}
 RANGES = {'24h': (86400, 'hour'), '7d': (7 * 86400, 'hour4'), '30d': (30 * 86400, 'day'), '90d': (90 * 86400, 'day')}
 COLUMNS = ('id', 'provider', 'account', 'at', 'session', 'project', 'model', 'speed', 'input', 'cache_read', 'cache_write',
-           'cache_write_1h', 'output', 'reasoning', 'c_input', 'c_read', 'c_write', 'c_output', 'savings', 'priced')
+           'cache_write_1h', 'output', 'reasoning', 'c_input', 'c_read', 'c_write', 'c_output', 'savings', 'priced', 'reported_cost')
 
 
 def stamp(value):
@@ -39,8 +41,8 @@ def count(value):
     return value if type(value) is int and value >= 0 else 0
 
 
-def pricing_version():
-    return hashlib.sha256(json.dumps(PRICING, sort_keys=True).encode()).hexdigest()[:16]
+def pricing_version(table):
+    return hashlib.sha256(json.dumps(table, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def rates_for(table, model):
@@ -52,32 +54,55 @@ def rates_for(table, model):
     return None
 
 
+def opencode_rates(model):
+    # Match exact routed IDs first. Never price a custom variant as its base
+    # model just because they share a prefix (e.g. gpt-5 and gpt-5-mini).
+    key = (model or '').lower()
+    rates = PRICING['opencode']['models'].get(key)
+    if rates: return rates
+    key = re.sub(r'^(openai|anthropic)/', '', key)
+    key = re.sub(r'-(?:\d{4}-\d{2}-\d{2}|\d{8})$', '', key)
+    if key.startswith('claude-'):
+        return PRICING['anthropic']['models'].get(key.replace('.', '-'))
+    return PRICING['models'].get(key)
+
+
 def price(provider, model, speed, r):
     """Return (input, cache read, cache write, output, savings) in USD, or None when a rate is unknown."""
-    if provider == 'opencode': return None  # upstream rates and cache policies vary
-    if provider in ('codex', 'easycli'):
+    if provider == 'opencode':
+        rates = opencode_rates(model)
+        if rates and rates.get('splitOnly') and not r.get('reported_cost'): return None
+    elif provider in ('codex', 'easycli'):
         rates = rates_for(PRICING['models'], model)
-        if not rates: return None
-        total_input = r['input'] + r['cache_read'] + r['cache_write']
-        p = rates['long'] if 'long' in rates and total_input > rates['threshold'] else rates['short']
+    else:
+        rates = rates_for(PRICING['anthropic']['models'], model)
+    if not rates: return None
+    total_input = r['input'] + r['cache_read'] + r['cache_write']
+    p = rates['long'] if 'long' in rates and total_input > rates['threshold'] else rates['short']
+    if len(p) == 4:
         p_in, p_read, p_write, p_out = p
         writes = ((r['cache_write'], p_write),)
         multiplier = 1
     else:
-        section = PRICING['anthropic']
-        rates = rates_for(section['models'], model)
-        if not rates: return None
-        total_input = r['input'] + r['cache_read'] + r['cache_write']
-        p = rates['long'] if 'long' in rates and total_input > rates['threshold'] else rates['short']
         p_in, p_read, p_w5, p_w1h, p_out = p
         writes = ((r['cache_write'] - r['cache_write_1h'], p_w5), (r['cache_write_1h'], p_w1h))
-        multiplier = section.get('fastMultiplier', 2) if speed == 'fast' else 1
+        multiplier = PRICING['anthropic'].get('fastMultiplier', 2) if speed == 'fast' else 1
     if any(n and rate is None for n, rate in ((r['input'], p_in), (r['cache_read'], p_read), (r['output'], p_out), *writes)):
         return None
     m = multiplier / 1e6
     write = sum(n * (rate or 0) for n, rate in writes) * m
     return (r['input'] * p_in * m, r['cache_read'] * p_read * m, write, r['output'] * p_out * m,
             r['cache_read'] * max(0, p_in - p_read) * m)
+
+
+def cost_fields(provider, model, speed, r):
+    split = price(provider, model, speed, r)
+    reported = r.get('reported_cost')
+    if reported is not None and (not split or not math.isclose(sum(split[:4]), reported, abs_tol=1e-12)):
+        # A custom or discounted price without a matching breakdown belongs
+        # in its own bucket, never in input/output or on top of a list price.
+        return (None,) * 5 + (1,)
+    return (*(split or (None,) * 5), int(split is not None))
 
 
 def connect(root):
@@ -104,20 +129,28 @@ def connect(root):
         db.execute('CREATE INDEX IF NOT EXISTS request_time ON requests(at)')
         db.execute("INSERT OR REPLACE INTO meta VALUES ('format',?)", (FORMAT,))
         db.execute("INSERT OR REPLACE INTO meta VALUES ('started',?)", (str(time.time()),))
-    if meta.get('pricing') != pricing_version():
-        reprice(db)
-        db.execute("INSERT OR REPLACE INTO meta VALUES ('pricing',?)", (pricing_version(),))
+    # Preserve the existing request history and avoid rewriting unrelated providers.
+    standard = pricing_version({k: v for k, v in PRICING.items() if k != 'opencode'})
+    opencode_version = pricing_version(PRICING['opencode'])
+    if meta.get('pricing') != standard or meta.get('opencodePricing') != opencode_version:
+        if not db.in_transaction: db.execute('BEGIN IMMEDIATE')
+        if 'reported_cost' not in {row[1] for row in db.execute('PRAGMA table_info(requests)')}:
+            db.execute('ALTER TABLE requests ADD COLUMN reported_cost REAL')
+            db.execute("DELETE FROM meta WHERE key LIKE 'opencode:%'")  # re-read existing message costs
+        reprice(db, only_opencode=meta.get('pricing') == standard)
+        db.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", [('pricing', standard), ('opencodePricing', opencode_version)])
     db.commit()
     return db
 
 
-def reprice(db):
-    rows = db.execute('SELECT id,provider,model,speed,input,cache_read,cache_write,cache_write_1h,output FROM requests ORDER BY rowid')
+def reprice(db, only_opencode=False):
+    where = " WHERE provider='opencode'" if only_opencode else ''
+    rows = db.execute('SELECT id,provider,model,speed,input,cache_read,cache_write,cache_write_1h,output,reported_cost FROM requests' + where + ' ORDER BY rowid')
     sql = 'UPDATE requests SET c_input=?,c_read=?,c_write=?,c_output=?,savings=?,priced=? WHERE id=?'
     updates = []
-    for rid, provider, model, speed, i, cr, cw, cw1, o in rows:
-        cost = price(provider, model, speed, dict(input=i, cache_read=cr, cache_write=cw, cache_write_1h=cw1, output=o))
-        updates.append((*(cost or (None,) * 5), 1 if cost else 0, rid))
+    for rid, provider, model, speed, i, cr, cw, cw1, o, reported in rows:
+        r = dict(input=i, cache_read=cr, cache_write=cw, cache_write_1h=cw1, output=o, reported_cost=reported)
+        updates.append((*cost_fields(provider, model, speed, r), rid))
         if len(updates) == 4096:
             db.executemany(sql, updates)
             updates.clear()
@@ -125,9 +158,9 @@ def reprice(db):
 
 
 def store(db, provider, account, key, at, session, project, model, speed, r, replace=False):
-    cost = price(provider, model, speed, r)
+    cost = cost_fields(provider, model, speed, r)
     values = (key, provider, account, at, session, project, model, speed, r['input'], r['cache_read'], r['cache_write'],
-              r['cache_write_1h'], r['output'], r['reasoning'], *(cost or (None,) * 5), 1 if cost else 0)
+              r['cache_write_1h'], r['output'], r['reasoning'], *cost, r.get('reported_cost'))
     verb = 'INSERT OR REPLACE' if replace else 'INSERT OR IGNORE'
     db.execute(f'{verb} INTO requests VALUES ({",".join("?" * len(COLUMNS))})', values)
 
@@ -330,9 +363,9 @@ def opencode(db, path, now):
             if sessions in tables:
                 directory, join = 's.directory', f'LEFT JOIN {sessions} s ON s.id=m.session_id'
             sql = f"""SELECT m.id,m.session_id,m.time_created,{directory},json_extract(m.data,'{model}'),
-                          json_extract(m.data,'$.tokens') FROM {table} m {join}
+                          json_extract(m.data,'$.tokens'),json_extract(m.data,'$.cost') FROM {table} m {join}
                           WHERE m.time_created>=? AND {role}"""
-            for mid, sid, created, cwd, name, raw in source.execute(sql, (int((now-HORIZON)*1000),)):
+            for mid, sid, created, cwd, name, raw, cost in source.execute(sql, (int((now-HORIZON)*1000),)):
                 if not mid or not raw: continue
                 u = json.loads(raw)
                 if not isinstance(u, dict): continue
@@ -343,6 +376,8 @@ def opencode(db, path, now):
                          cache_write=count(cache.get('write')), cache_write_1h=0,
                          output=count(u.get('output')) + reasoning, reasoning=reasoning)
                 if not any(r.values()): continue
+                if type(cost) in (float, int) and math.isfinite(cost) and cost > 0:
+                    r['reported_cost'] = cost
                 key = hashlib.sha256(('opencode:' + mid).encode()).hexdigest()
                 store(db, 'opencode', None, key, created/1000, sid, os.path.basename((cwd or '').rstrip('/')),
                       name if isinstance(name, str) else None, None, r, replace=True)
@@ -366,16 +401,17 @@ def buckets(span, unit, now):
 
 def empty():
     return dict(cost=0.0, tokens=0, requests=0, input=0, cacheRead=0, cacheWrite=0, output=0, reasoning=0,
-                costInput=0.0, costRead=0.0, costWrite=0.0, costOutput=0.0, savings=0.0, unpriced=0, unpricedTokens=0)
+                costInput=0.0, costRead=0.0, costWrite=0.0, costOutput=0.0, costUnsplit=0.0, savings=0.0, unpriced=0, unpricedTokens=0)
 
 
 def add(target, row):
-    (n, i, cr, cw, o, rs, ci, cre, cwr, co, sv, unpriced, unpriced_tokens) = row
+    (n, i, cr, cw, o, rs, ci, cre, cwr, co, sv, unpriced, unpriced_tokens, unsplit) = row
     tokens = i + cr + cw + o
     target['requests'] += n; target['tokens'] += tokens; target['input'] += i; target['cacheRead'] += cr
     target['cacheWrite'] += cw; target['output'] += o; target['reasoning'] += rs
     target['costInput'] += ci; target['costRead'] += cre; target['costWrite'] += cwr; target['costOutput'] += co
-    target['cost'] += ci + cre + cwr + co; target['savings'] += sv
+    target['costUnsplit'] += unsplit
+    target['cost'] += ci + cre + cwr + co + unsplit; target['savings'] += sv
     target['unpriced'] += unpriced; target['unpricedTokens'] += unpriced_tokens
 
 
@@ -402,7 +438,8 @@ def query(db, ledger_path, params, now):
     sql_where = ' AND '.join(where)
     measures = ('COUNT(*),SUM(r.input),SUM(r.cache_read),SUM(r.cache_write),SUM(r.output),SUM(r.reasoning),'
                 'TOTAL(r.c_input),TOTAL(r.c_read),TOTAL(r.c_write),TOTAL(r.c_output),TOTAL(r.savings),'
-                'SUM(r.priced=0),SUM(CASE WHEN r.priced=0 THEN r.input+r.cache_read+r.cache_write+r.output ELSE 0 END)')
+                'SUM(r.priced=0),SUM(CASE WHEN r.priced=0 THEN r.input+r.cache_read+r.cache_write+r.output ELSE 0 END),'
+                'TOTAL(CASE WHEN r.c_input IS NULL THEN r.reported_cost END)')
     # Keep request and session counts on the same snapshot during a background import.
     db.execute('SAVEPOINT usage_counts')
     try:

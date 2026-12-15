@@ -57,7 +57,8 @@
     if(!t)return [];
     return measure==='tokens'
       ?[{key:'input',label:'Uncached input',value:t.input},{key:'read',label:'Cache read',value:t.cacheRead},{key:'write',label:'Cache write',value:t.cacheWrite},{key:'output',label:'Output',value:t.output}]
-      :[{key:'input',label:'Input',value:t.costInput},{key:'read',label:'Cache read',value:t.costRead},{key:'write',label:'Cache write',value:t.costWrite},{key:'output',label:'Output',value:t.costOutput}];
+      :[{key:'input',label:'Input',value:t.costInput},{key:'read',label:'Cache read',value:t.costRead},{key:'write',label:'Cache write',value:t.costWrite},{key:'output',label:'Output',value:t.costOutput},
+        ...(t.costUnsplit>0?[{key:'unsplit',label:'OpenCode · no split',value:t.costUnsplit}]:[])];
   }
   function speedSegments(speeds,measure){
     const get=k=>value(speeds?.[k],measure);

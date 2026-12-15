@@ -182,10 +182,12 @@ window.UsagePage=(()=>{
     $('u-more').hidden=rows.length<=10;$('u-more').textContent=expanded?'Show top 10':`Show all ${rows.length}`;
   }
   function renderFoot(){
-    const notes=['API-equivalent estimate at Standard list prices, not a subscription bill.',
+    const notes=['Estimated API costs exclude subscription charges.',
       `OpenAI rates checked ${new Date(data.pricing.openai.checkedAt+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}. Claude rates checked ${data.pricing.anthropic.checkedAt}.`,
       'Codex logs do not record Fast mode, so Codex requests use Standard rates.',
       'Local time. Includes Codex, Codex via EasyCLI, Claude Code profiles and OpenCode on this Mac. Unassigned usage counts toward the total.'];
+    if(data.providers.some(p=>p.id==='opencode'))notes.push('OpenCode uses recorded model costs when available and local model rates otherwise. Free models count as $0.');
+    if(data.totals.costUnsplit)notes.push('OpenCode costs without a matching token breakdown appear under “No split”.');
     if(data.unpricedModels.length)notes.push('No local rate for '+data.unpricedModels.join(', ')+'. Their tokens count, their cost does not.');
     if(data.index?.unreadable)notes.push(`${data.index.unreadable} compressed log${data.index.unreadable===1?'':'s'} could not be read.`);
     $('u-foot').textContent=notes.join(' ');
