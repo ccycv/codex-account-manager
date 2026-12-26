@@ -46,6 +46,54 @@ else window.Live = (() => {
   let sort = readPref('account-manager-session-sort','active') === 'tokens' ? 'tokens' : 'active';
   let focused = null, lastDraw = '', previousRequests = new Map(), controller, slots = [];
   const aliases = new Map();
+  const external = new Map();
+  const sources = ['t3', 'proxy'];
+  let saving = false;
+  for (const id of sources) {
+    const toggle = $('match-' + id);
+    toggle.onchange = async () => {
+      saving = true;
+      $('matching-error').hidden = true;
+      matchingStatus();
+      try {
+        await request('matching', {[id]:toggle.checked});
+        // Discard the old result before another poll can use a disabled source.
+        sessionData = null;
+        render(true);
+        await load();
+      } catch {
+        $('matching-error').hidden = false;
+      } finally {
+        saving = false;
+        matchingStatus();
+      }
+    };
+  }
+  const route = () => visible ? 'sessions?matching=1' : 'sessions';
+  function matchingStatus() {
+    const prefs = sessionData?.preferences;
+    $('account-matching').classList.toggle('enabled', sources.some(id => prefs?.[id]));
+    for (const id of sources) {
+      const toggle = $('match-' + id);
+      toggle.disabled = saving || !prefs;
+      if (!saving) toggle.checked = !!prefs?.[id];
+      const read = sessionData?.matching?.[id];
+      const count = sessionData?.sessions?.filter(s => id === 't3' ? s.attribution?.linked : s.attribution?.source === 'proxy').length;
+      const noun = id === 't3' ? 'thread' : 'request';
+      $('match-status-' + id).textContent = saving ? 'Saving…' : !prefs && sessionData?.scannedAt ?
+        'Restart the local recorder to enable matching' : !prefs ? 'Checking…' : !toggle.checked ? 'Off' :
+        read === 'ready' ? count + ' ' + noun + (count === 1 ? '' : 's') + ' linked' :
+        read === 'missing' ? 'No local database found' : read === 'unavailable' ? 'Database unavailable' :
+        sessionData?.error ? 'Recorder unavailable' : !sessionData || sessionData.loading ? 'Checking…' :
+        !sessionData.sessions?.length ? 'Waiting for sessions' : 'Checking…';
+    }
+  }
+  function matchingDialog() {
+    matchingStatus();
+    $('matching-dialog').showModal();
+  }
+  $('account-matching').onclick = matchingDialog;
+  $('matching-done').onclick = () => $('matching-dialog').close();
   const labels = {active:'Active', recent:'Recent', finished:'Finished', interrupted:'Stopped', stale:'Quiet', unknown:'Unknown'};
   tool.value = readPref('studio-tool', 'all');
   if (!tool.value) tool.value = 'all';
@@ -57,15 +105,113 @@ else window.Live = (() => {
   }
 
   function account(s) {
-    const saved = state?.accounts?.find(a => Usage.localId(a) === s.accountId);
-    if (saved) return name(saved);
+    const info = s.attribution || {};
+    if (info.source === 'conflict') return 'Conflicting evidence';
+    if (info.externalEmail) {
+      if (!privacy) return info.externalEmail;
+      if (!external.has(info.externalEmail)) external.set(info.externalEmail, external.size + 1);
+      return 'Proxy profile ' + external.get(info.externalEmail);
+    }
+    const saved = info.savedId ? savedById(info.savedId) : state?.accounts?.find(a => Usage.localId(a) === s.accountId);
+    if (saved) return (info.source === 'quota' ? 'Likely ' : info.source === 'previous' ? 'Last seen · ' : '') + name(saved);
     const old = state?.localUsage?.accounts?.find(a => a.id === s.accountId);
     if (old) return name(old);
     if (s.provider === 'claude-code') return privacy ? 'Claude profile' : s.accountId?.slice(7) || 'Claude profile';
+    if (info.reason === 'pending') return 'Awaiting request';
+    if (info.reason === 'ambiguous') return 'Multiple matches';
     return 'Unassigned';
   }
 
+  const savedById = id => id && state?.accounts?.find(a => a.id === id);
   const provider = s => s.provider === 'easycli' ? 'EasyCLI' : Analytics.PROVIDERS[s.provider]?.name || 'Other';
+  const origin = s => (s.attribution?.t3 ? 'T3 → ' : '') + provider(s);
+  const caption = s => account(s) + ' · ' + origin(s);
+  const explanations = {
+    request:'The same Codex login was observed before and after the latest completed request.',
+    turn:'The same Codex login was observed before and after this turn started.',
+    previous:'A recent request in this turn had an observed login. The latest one is still unverified.',
+    proxy:'One successful CLI Proxy request matched the model, token breakdown and completion time within two seconds.',
+    quota:'Only one saved account has the same weekly reset time as the latest request. This is an estimate.',
+    conflict:'The observed login and the weekly reset point to different accounts.',
+    pending:'Waiting for the first completed request in this turn. An earlier turn may have used a different account.',
+    ambiguous:'Several records could match. No single account can be identified.',
+    importing:'Session history is still importing. Matching resumes once it catches up.',
+    disabled:'Turn on CLI Proxy matching to identify the login that served this request.',
+    unavailable:'The local CLI Proxy usage database is missing or unavailable.',
+    unmatched:'No unique successful proxy request matched the latest model, token counts and completion time.',
+    t3:'T3 identifies the thread. Its provider can change accounts, so a cached login alone cannot identify this request.',
+    gap:'There is no recorded login covering this turn or request, and no unique weekly reset match.',
+    profile:'The local Claude profile identifies a folder. The login that handled this request could not be verified.',
+    unsupported:'This tool did not record an account for the request.',
+  };
+  function accountHistory(s) {
+    const box = el('div', null, 'proxy-history');
+    const button = el('button', 'Show accounts used · 7 days');
+    box.append(button);
+    button.onclick = async () => {
+      button.disabled = true;
+      button.textContent = 'Matching recent requests…';
+      try {
+        const path = route();
+        const {groups} = await request(path + (path.includes('?') ? '&' : '?') + new URLSearchParams({history:s.id}));
+        if (!box.isConnected || !$('info-dialog').open) return;
+        if (!groups.length) {
+          box.replaceChildren(el('small', 'No requests indexed in the last seven days. The local index may still be catching up.'));
+          return;
+        }
+        const list = el('dl');
+        const total = groups.reduce((n,g) => n + g.requests, 0);
+        const matched = groups.reduce((n,g) => n + (g.attribution ? g.requests : 0), 0);
+        for (const {attribution,requests,tokens,lastAt} of groups.sort((a,b) => !!b.attribution - !!a.attribution)) {
+          const label = el('dt', attribution ? account({provider:s.provider,attribution}) : 'Unmatched');
+          const value = el('dd', full(requests) + (requests === 1 ? ' call' : ' calls') + ' · ' + compact(tokens) + ' tokens');
+          value.title = full(tokens) + ' tokens · Last seen ' + date(lastAt);
+          list.append(label, value);
+        }
+        box.replaceChildren(el('strong', 'Last 7 days · ' + full(matched) + ' of ' + full(total) + ' calls matched'), list,
+          el('small', s.provider === 'codex' ?
+            'Only calls with an observed response or turn login and one saved account are named. Estimates and conflicts stay unmatched.' :
+            'Uses indexed requests in this session. Delayed or ambiguous records stay unmatched. The index may lag the live view.'));
+      } catch {
+        button.disabled = false;
+        button.textContent = 'History unavailable · Retry';
+      }
+    };
+    return box;
+  }
+  function evidence(s) {
+    const info = s.attribution || {};
+    const kind = info.source === 'unknown' ? info.reason : info.source;
+    const source = {request:'Observed login', turn:'Turn start', proxy:'CLI Proxy match', quota:'Weekly reset', previous:'Earlier request'}[kind];
+    const block = el('section', null, 'account-evidence' + (!source || ['quota','previous'].includes(kind) ? ' uncertain' : ''));
+    block.append(el('strong', account(s) + (source ? ' · ' + source : '')),
+      el('p', explanations[kind] || 'The recorder did not supply account evidence for this session.'));
+    if (info.reason === 'workspace') block.append(el('p', 'This email belongs to multiple saved workspaces.'));
+    if (kind === 'conflict') {
+      const observed = savedById(info.savedId), quota = savedById(info.quotaId);
+      if (observed && quota) block.append(el('small', 'Observed ' + name(observed) + ' · Reset matches ' + name(quota)));
+    }
+    if (kind === 'previous') block.append(el('small', 'Last observed ' + date(info.observedAt)));
+    else if (kind === 'turn') block.append(el('small', 'Turn started ' + date(s.turnStartedAt)));
+    else if (source && s.requestAt) block.append(el('small', 'Latest request ' + date(s.requestAt)));
+    const creator = savedById(info.creatorId);
+    if (creator && (info.creatorId !== info.savedId || kind === 'conflict')) {
+      block.append(el('small', 'Thread created by ' + name(creator) + '. Later requests can use another account.'));
+    }
+    const cached = savedById(info.cached?.id);
+    if (info.linked) block.append(el('small', 'T3 linked this session by its native thread ID.'));
+    if (info.cached) {
+      const profile = cached ? name(cached) : privacy ? 'Email hidden' : info.cached.email;
+      if (profile) block.append(el('small', 'T3 profile at last check · ' + profile + ' · ' + date(info.cached.checkedAt / 1000)));
+    }
+    if (['disabled','unavailable','unmatched','profile','t3'].includes(kind)) {
+      const settings = el('button', 'Account matching');
+      settings.onclick = () => {$('info-dialog').close(); matchingDialog();};
+      block.append(settings);
+    }
+    if (info.history) block.append(accountHistory(s));
+    return block;
+  }
   const last = s => s.pendingBytes && !s.usage.requests ? null : s.usage.tokens.total_tokens;
   const displayCost = s => money(s.usage.cost) + (s.usage.unpricedRequests && s.usage.cost != null ? '*' : '');
   function indicator(node, id) {
@@ -76,8 +222,8 @@ else window.Live = (() => {
 
   function details(s) {
     const u = s.usage;
-    const nodes = [el('p', [provider(s), privacy ? 'Project hidden' : s.project || 'No project', account(s)].join(' · ')),
-      el('p', [s.model || 'Unknown model', s.reasoning || 'Reasoning unavailable', date(s.updatedAt)].join(' · '))];
+    const nodes = [el('p', [origin(s), privacy ? 'Project hidden' : s.project || 'No project'].join(' · ')),
+      el('p', [s.model || 'Unknown model', s.reasoning || 'Reasoning unavailable', date(s.updatedAt)].join(' · ')), evidence(s)];
     const pairs = [[s.windowDays ? 'Last 7 days' : 'Session total', full(last(s))], ['Requests', full(u.requests)],
       ['Input including cache', full(u.tokens.input_tokens)], ['Cached input', full(u.tokens.cached_input_tokens)],
       ['Cache writes', full(u.tokens.cache_write_input_tokens)], ['Output including reasoning', full(u.tokens.output_tokens)],
@@ -91,7 +237,7 @@ else window.Live = (() => {
     if (s.pendingBytes) nodes.push(el('p', 'History is still importing. These counts are partial.'));
     for (const [model, n] of Object.entries(u.models)) nodes.push(el('p', model + ' · ' + full(n) + ' tokens'));
     nodes.push(el('p', s.windowDays ? 'Totals cover seven days of indexed requests.' :
-      'Session totals can span models and accounts. The account shown belongs to the latest observed turn.'));
+      'Session totals can span models and accounts. Matching a request leaves these totals unchanged.'));
     showInfo(sessionTitle(s), nodes);
   }
 
@@ -137,7 +283,8 @@ else window.Live = (() => {
     selected.title = sessionTitle(row);
     selected.append(icon('arrow'));
     selected.onclick = () => details(row);
-    const meta = el('span', provider(row) + ' · ' + account(row), 'focus-meta');
+    const meta = el('span', caption(row), 'focus-meta');
+    meta.title = meta.textContent;
     const fields = el('dl');
     const status = summary.isActive(row) ? 'Active' : row.status === 'active' ? 'Quiet' : labels[row.status];
     for (const [key, value] of [['Status', status], ['Model', row.model], ['Reasoning', row.reasoning],
@@ -161,7 +308,10 @@ else window.Live = (() => {
     const id = el('td'), pick = el('button', null, 'pick-session');
     pick.setAttribute('aria-pressed', String(s === current));
     pick.title = sessionTitle(s);
-    pick.append(el('span', sessionTitle(s)), el('small', provider(s) + ' · ' + account(s)));
+    const label = el('small', null, 'session-caption');
+    label.append(el('span', account(s)), el('span', ' · ' + origin(s)));
+    label.title = safe(caption(s));
+    pick.append(el('span', sessionTitle(s)), label);
     const focus = () => {focused = s.id; render();};
     pick.onclick = focus;
     id.append(pick);
@@ -239,8 +389,9 @@ else window.Live = (() => {
     }
     if (force) motion();
     const current = s.rows.find(r => r.id === focused) || s.rows.find(s.isActive) || s.rows[0];
+    matchingStatus();
     const stamp = [data.scannedAt, s.fresh, s.globalActive, current?.id, sort, onlyActive, tool.value, privacy,
-      state?.accounts.map(a=>[a.id,a.label]), data.error].join('|');
+      state?.accounts.map(a=>[a.id,a.label,a.usage?.checkedAt]), JSON.stringify(data.matching), data.error].join('|');
     if (!force && stamp === lastDraw) return;
     lastDraw = stamp;
     const newRequest = s.rows.some(r => previousRequests.has(r.id) && previousRequests.get(r.id) < r.usage.requests &&
@@ -312,10 +463,14 @@ else window.Live = (() => {
   reduce.addEventListener('change', motion);
   document.addEventListener('visibilitychange', motion);
   function show(on) {
+    const entering = !visible && on;
     visible = on;
     if (!on) {expand(false); motion();}
-    else {loadScene(); render(true);}
+    else {
+      loadScene(); render(true);
+      if (entering && window.Live) load();
+    }
   }
   show(page === 'sessions');
-  return {show, render};
+  return {show, render, route};
 })();

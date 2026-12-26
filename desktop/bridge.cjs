@@ -1,7 +1,7 @@
 'use strict';
 
 const GET = new Set(['/api/state', '/api/sessions', '/api/usage']);
-const POST = new Set(['/api/save', '/api/discover', '/api/rename', '/api/remove', '/api/connect',
+const POST = new Set(['/api/save', '/api/discover', '/api/matching', '/api/rename', '/api/remove', '/api/connect',
   '/api/login/open', '/api/login/cancel', '/api/switch', '/api/refresh']);
 
 // Stable, isolated renderer origin. No server token, filesystem bridge or generic external opener.

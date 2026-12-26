@@ -8,6 +8,7 @@ const {Manager,atomic}=require('./manager.cjs');
 const {desktopLifecycle,appPath}=require('./desktop.cjs');
 const {startTracker}=require('./local-tracker.cjs');
 const {startSessions}=require('./live-sessions.cjs');
+const {sessionReader,sessionHistory,matchingSettings,setMatching}=require('./session-accounts.cjs');
 const {startUsageIndex}=require('./usage-index.cjs');
 const {openPrivate,openRegular}=require('./private-browser.cjs');
 
@@ -15,6 +16,7 @@ async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,tr
   const token=randomBytes(32).toString('hex'); let origin;
   let operation=null;
   let sessions=null,usage=usageIndex;
+  const readSessions=sessionReader(manager);
   // Keep the chosen browser mode for this login, including retries.
   async function openSignIn() {
     const login=manager.login;
@@ -45,7 +47,13 @@ async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,tr
       if(!auth(req)) return json(res,401,{error:'Open this dashboard from the Account Manager plugin.'});
       if(req.headers.origin && req.headers.origin!==origin) return json(res,403,{error:'Invalid origin.'});
       try {
-        if(req.method==='GET' && url.pathname==='/api/sessions') return json(res,200,sessions?.state()||{sessions:[],loading:true});
+        if(req.method==='GET' && url.pathname==='/api/sessions') {
+          const preferences=matchingSettings(manager);
+          const enabled=url.searchParams.get('matching')==='1' ? preferences : {t3:false,proxy:false};
+          const snapshot=await readSessions(sessions?.state()||{sessions:[],loading:true},enabled);
+          if(url.searchParams.has('history')) return json(res,200,await sessionHistory(manager,snapshot,url.searchParams.get('history')));
+          return json(res,200,{...snapshot,preferences});
+        }
         if(req.method==='GET' && url.pathname==='/api/usage') {
           if(!usage) return json(res,200,{loading:true});
           return json(res,200,await usage.query(Object.fromEntries(url.searchParams)));
@@ -55,6 +63,7 @@ async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,tr
         if(!String(req.headers['content-type']||'').startsWith('application/json')) return json(res,415,{error:'JSON required.'});
         const input=await body(req);let result;
         if(url.pathname==='/api/discover') return json(res,200,await discover(input.sources,manager.db().accounts));
+        if(url.pathname==='/api/matching') return json(res,200,setMatching(manager,input));
         if(manager.login && ['starting','waiting','saving'].includes(manager.login.status) && !['/api/login/cancel','/api/login/open'].includes(url.pathname))
           throw new Error('Finish or cancel the account connection before starting another operation.');
         if(operation?.status==='running' && url.pathname!=='/api/login/cancel') throw new Error('An account operation is already running.');

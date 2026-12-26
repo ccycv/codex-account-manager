@@ -88,7 +88,7 @@ class SessionsTests(unittest.TestCase):
  @unittest.skipUnless(shutil.which('node') and subprocess.run(['node','-e',"process.exit(typeof require('zlib').zstdCompressSync==='function'?0:1)"]).returncode==0,'Node.js without zstd')
  def test_compressed_rollouts_are_listed_once_with_their_usage(self):
   now=time.time();at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(now-300))
-  lines=[dict(type='session_meta',timestamp=at,payload=dict(id='zs',timestamp=at,model_provider='openai')),
+  lines=[dict(type='session_meta',timestamp=at,payload=dict(id='zs',timestamp=at,model_provider='openai',creator_account_id='creator')),
    dict(type='turn_context',timestamp=at,payload=dict(turn_id='t',model='gpt-6-astra',effort='high')),
    dict(type='event_msg',timestamp=at,payload=dict(type='token_count',info=dict(total_token_usage=dict(total_tokens=1100),last_token_usage=dict(input_tokens=1000,cached_input_tokens=600,output_tokens=100,total_tokens=1100)))),
    dict(type='event_msg',timestamp=at,payload=dict(type='task_complete',turn_id='t'))]
@@ -103,6 +103,11 @@ class SessionsTests(unittest.TestCase):
   self.assertEqual(len(result['sessions']),1);row=result['sessions'][0]
   self.assertEqual((row['id'],row['title'],row['status'],row['pendingBytes']),('zs','Compressed task','finished',0))
   self.assertEqual(row['usage']['tokens']['total_tokens'],1100);self.assertEqual(row['usage']['requests'],1)
+  self.db.execute("UPDATE files SET live=json_remove(live,'$.response','$.creator')")
+  self.db.commit()
+  upgraded=m.snapshot(self.db,home,self.root,now)['sessions'][0]
+  self.assertEqual(upgraded['creator'],'creator')
+  self.assertEqual(upgraded['usage'],row['usage'])
  def run_main(self,root,home):
   p=subprocess.run([sys.executable,str(Path(__file__).parent/'../scripts/live-sessions.py')],input=json.dumps(dict(root=str(root),codexHome=str(home))),capture_output=True,text=True)
   self.assertEqual(p.returncode,0,p.stderr);return json.loads(p.stdout)

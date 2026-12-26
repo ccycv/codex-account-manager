@@ -1,6 +1,6 @@
 {
   "name": "codex-account-manager",
-  "version": "2.0.0+codex.20261226180000",
+  "version": "2.1.0+codex.20261226193900",
   "description": "Open the Account Manager desktop app, manage ChatGPT accounts and compare local sessions, usage and reset credits.",
   "author": {
     "name": "Local developer"
@@ -16,6 +16,7 @@
     "capabilities": [
       "Desktop dashboard",
       "Live sessions",
+      "Session account matching",
       "Local profile discovery",
       "Usage and reset credits",
       "Session preservation",

@@ -114,3 +114,16 @@ The screenshot in [the desktop guide](../README.md) shows synthetic accounts in 
 | `codesign --verify --deep --strict` | Passed on the local ad hoc Mac build. |
 
 Testing did not perform a real account switch or change a subscription. Native Windows and Linux execution and Apple notarization remain outside this verification.
+
+## Desktop 2.1 session matching, 26 December 2026
+
+The [live view](desktop-live.png) and [multi-account breakdown](session-accounts.png) use simulated accounts and requests from the packaged Mac smoke test. Both matching switches are off in an empty store.
+
+| Check | Result |
+| --- | --- |
+| `npm test` with the bundled Python runtime | 80 JavaScript and 66 Python tests passed. Coverage includes old cursors, compressed rollouts, replay suppression, login observations, collisions, missing sources, opt-in settings, cross-origin rejection and accounting for unmatched calls. |
+| `npm run test:desktop` and `SMOKE_APP=<executable> node desktop/smoke.cjs` | Verified independent source switches, selection of a proxy session spanning two accounts, privacy with external profiles, unchanged totals, restart persistence and one recorder. |
+| `SMOKE_FALLBACK=1 SMOKE_APP=<executable> node desktop/smoke.cjs` | The packaged app retained matching and details without WebGL. |
+| Installed Apple silicon app | Verified its ad hoc signature and compared every script and web asset with the checkout. Compared snapshots with lookups on and off and checked seven-day call and token sums against the local indexes. Account settings and login files were unchanged. |
+
+These checks did not switch accounts. Current login observations, unique proxy correlations and weekly reset estimates carry different levels of certainty. A session can show a likely account while historical requests without observations stay unmatched.

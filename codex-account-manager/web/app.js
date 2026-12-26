@@ -130,7 +130,7 @@ async function load(){
   loadingState=true;
   const sequence=++lastLoad;
   try{
-    const next=await Promise.all([request('state'),request('sessions')]);
+    const next=await Promise.all([request('state'),request(window.Live?.route() || 'sessions')]);
     if(sequence!==lastLoad)return;
     [state,sessionData]=next;
     if(offline){offline=false;notice('');}
@@ -178,6 +178,7 @@ document.addEventListener('keydown',e=>{
   }
 });
 showPage(page);
-load();
+// Wait for the deferred live view to choose the correct initial query.
+document.addEventListener('DOMContentLoaded',load,{once:true});
 setInterval(()=>{if(!document.hidden&&!loadingState)load();},2200);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load();});

@@ -91,11 +91,29 @@ def reconcile_counters(db, root):
 
 
 def initial(sid):
-    return dict(session=sid,created=0,provider='unknown',turn=None,turnAt=None,model=None,effort=None,previous=None,at=0,status='unknown')
+    return dict(session=sid,created=0,provider='unknown',turn=None,turnAt=None,model=None,effort=None,previous=None,at=0,status='unknown', response=None, resetHint=None)
+
+
+def weekly_reset(payload):
+    limits = payload.get('rate_limits')
+    if not isinstance(limits, dict) or limits.get('limit_id') != 'codex': return None
+    for key in ('primary', 'secondary'):
+        window = limits.get(key)
+        if not isinstance(window, dict) or window.get('window_minutes') != 10080: continue
+        reset = window.get('resets_at')
+        if type(reset) is int and reset > 0: return reset
+    return None
+
+
+def response_key(at, model, usage):
+    return [at, model, usage.get('input_tokens'), usage.get('output_tokens'),
+            usage.get('cached_input_tokens'), usage.get('cache_write_input_tokens', 0),
+            usage.get('reasoning_output_tokens'), usage.get('total_tokens')]
+
 
 def consume(line, state, db=None):
     # Fast reject content lines. Parsed payloads are restricted to metadata only.
-    if not any(x in line for x in (b'"session_meta"',b'"turn_context"',b'"token_count"',b'"task_started"',b'"task_complete"',b'"turn_aborted"')): return
+    if not any(x in line for x in (b'"session_meta"',b'"turn_context"',b'"token_count"',b'"token_usage_record"',b'"task_started"',b'"task_complete"',b'"turn_aborted"')): return
     try: r=json.loads(line)
     except (ValueError, UnicodeDecodeError): return
     if not isinstance(r,dict): return
@@ -105,9 +123,20 @@ def consume(line, state, db=None):
     if kind=='session_meta':
         if state.get('metadataSeen'): return # Forks embed the parent session_meta after their own.
         state['metadataSeen']=True
+        creator = p.get('creator_account_id')
+        if isinstance(creator, str) and len(creator) <= 128: state['creator'] = creator
+        state['fromT3'] = p.get('originator') == 'T3 Code'
         state.update(session=p.get('id') or p.get('session_id') or state['session'],created=stamp(p.get('timestamp')) or at,provider=p.get('model_provider') or 'unknown',project=Path(p.get('cwd') or '').name)
         return
     if at < state['created']: return
+    if kind == 'token_usage_record':
+        # This event precedes tool execution, which can delay token_count by minutes.
+        # Use the real response time for matching only. Never count the tokens again.
+        if (at and p.get('thread_id') == state['session'] and p.get('turn_id') and
+                isinstance(p.get('usage'), dict) and isinstance(p.get('model'), str)):
+            u = {k:v for k,v in p['usage'].items() if k in FIELDS and type(v) is int and v >= 0}
+            state['response'] = [p['turn_id'], response_key(at, p['model'], u)]
+        return
     if kind=='turn_context':
         turn=p.get('turn_id')
         if turn and turn!=state['turn']:
@@ -134,6 +163,8 @@ def consume(line, state, db=None):
     if usage.get('input_tokens') == 0 and usage.get('output_tokens') == 0 and n: return
     previous=state['previous'];state['previous']=counter
     if previous==counter or type(n) is not int or not 0<n<=counter or state['provider'] not in ('openai','easycli'): return
+    if state['provider']=='openai':
+        state['resetHint'] = [at, weekly_reset(p)]
     if db is None: return
     key=hashlib.sha256(json.dumps([state['turn'] or state['session'],total],sort_keys=True).encode()).hexdigest()
     usage={k:usage[k] for k in FIELDS if type(usage.get(k)) is int and usage[k]>=0}
@@ -145,7 +176,9 @@ def candidates(home, now):
     for file in sorted(home.glob('state_*.sqlite'),reverse=True):
         try:
             db=sqlite3.connect(file.as_uri()+'?mode=ro',uri=True,timeout=2);db.row_factory=sqlite3.Row
-            for row in db.execute('SELECT id,rollout_path,title,cwd,model,reasoning_effort,updated_at FROM threads WHERE model_provider IN (?,?) AND updated_at>=? ORDER BY updated_at DESC LIMIT 100',('openai','easycli',now-7*86400)):
+            columns = {r[1] for r in db.execute('PRAGMA table_info(threads)')}
+            extra = ''.join(',' + field for field in ('creator_account_id','originator') if field in columns)
+            for row in db.execute('SELECT id,rollout_path,title,cwd,model,reasoning_effort,updated_at' + extra + ' FROM threads WHERE model_provider IN (?,?) AND updated_at>=? ORDER BY updated_at DESC LIMIT 100',('openai','easycli',now-7*86400)):
                 r=dict(row);path=r['rollout_path'] or ''
                 # Codex compresses finished rollouts in place; follow the index to the .zst file.
                 if path and not os.path.exists(path) and os.path.exists(path+'.zst'):path+='.zst'
@@ -176,11 +209,14 @@ def candidates(home, now):
 
 def scan_compressed(db,path,info,stat,identity,row,budget):
     # Compressed rollouts are final: read once, whole, then reuse the stored result.
-    if row and row[0]==identity and row[1]==stat.st_size:return json.loads(row[3]),0,0
+    cached = row and row[0]==identity and row[1]==stat.st_size
+    if cached:
+        live = json.loads(row[3])
+        if 'response' in live or budget <= 0: return live,0,0
     if budget<=0:return initial(info['id']),stat.st_size,0
     state=initial(info['id'])
-    try:spent=decompressed(str(path),lambda line:consume(line,state,db))
-    except (LookupError,RuntimeError):return state,stat.st_size,0
+    try:spent=decompressed(str(path),lambda line:consume(line,state,None if cached else db))
+    except (LookupError,RuntimeError):return (live,0,0) if cached else (state,stat.st_size,0)
     db.execute('INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,?)',(str(path),identity,stat.st_size,json.dumps(state),json.dumps(state),stat.st_size,stat.st_mtime))
     return state,0,spent
 
@@ -192,6 +228,22 @@ def scan_file(db,path,info,budget):
         offset=row[1];state=json.loads(row[2]);live=json.loads(row[3])
     else:
         offset=0;state=initial(info['id']);live=initial(info['id']);row=None
+    if row and 'response' not in state:
+        # Upgrade pre-attribution cursors once. Never replay requests into the index.
+        hint = initial(info['id'])
+        with path.open('rb') as stream:
+            consume(stream.readline(1024*1024), hint)
+            if hint['provider'] in ('openai', 'easycli'):
+                start = max(0, offset - 2*1024*1024)
+                stream.seek(start)
+                if start: stream.readline(offset - start)
+                while stream.tell() < offset:
+                    line = stream.readline(offset - stream.tell())
+                    if not line: break
+                    if b'"token_count"' in line[:512] or b'"token_usage_record"' in line[:512]: consume(line, hint)
+        for key in ('resetHint', 'response', 'creator', 'fromT3'):
+            state[key] = live[key] = hint.get(key)
+        db.execute('UPDATE files SET state=?,live=? WHERE path=?', (json.dumps(state),json.dumps(live),str(path)))
     # Tail gives immediate lifecycle/model visibility during the bounded historical import.
     if row and row[0]==identity and offset==stat.st_size and row[5]==stat.st_mtime and ('project' in state or info.get('cwd')):
         return live, 0, 0
@@ -315,6 +367,9 @@ def recent_tools(root, now):
                         project=project, model=model, reasoning=None, status='recent', updatedAt=at,
                         accountId=account, pendingBytes=0, turnUsage=None, windowDays=7,
                         usage=empty_metrics())
+                    if provider == 'claude-code':
+                        groups[key]['requestAt'] = at
+                        groups[key]['request'] = [at, model, i+read+write, o, read, write, reasoning, i+read+write+o]
                     activity[key] = []
                 u = groups[key]['usage']
                 total = i + read + write + o
@@ -355,7 +410,9 @@ def snapshot(db, home, root, now, budget=64*1024*1024, extra_homes=()):
             status = live['status']
             if status == 'active' and (not 0 <= now-live['at'] <= 120): status = 'stale'
             account = None
-            if ledger and local and live['provider'] == 'openai' and live.get('turnAt'):
+            from_t3 = bool(live.get('fromT3') or info.get('originator') == 'T3 Code')
+            local_login = local and not from_t3 and live['provider'] == 'openai'
+            if ledger and local_login and live.get('turnAt'):
                 try: account = account_at(ledger, live['turnAt'])
                 except sqlite3.Error: pass
             rows.append(dict(id=live['session'], title=info.get('title') or live.get('project') or Path(info.get('cwd') or '').name or 'Untitled session',
@@ -363,9 +420,10 @@ def snapshot(db, home, root, now, budget=64*1024*1024, extra_homes=()):
                 provider={'openai': 'codex', 'easycli': 'easycli'}.get(live['provider'], 'other'),
                 model=live.get('model') or info.get('model'), reasoning=live.get('effort') or info.get('reasoning_effort'),
                 status=status, updatedAt=live['at'] or path.stat().st_mtime, turnStartedAt=live.get('turnAt'),
-                accountId=account, pendingBytes=left, turn=live.get('turn')))
+                accountId=account, pendingBytes=left, turn=live.get('turn'), localLogin=local_login,
+                fromT3=from_t3, creator=live.get('creator') or info.get('creator_account_id'),
+                resetHint=live.get('resetHint'), response=live.get('response')))
         except OSError: continue
-    if ledger: ledger.close()
     db.commit()
     unique = {}
     for row in sorted(rows, key=lambda r: r['updatedAt'], reverse=True):
@@ -373,9 +431,49 @@ def snapshot(db, home, root, now, budget=64*1024*1024, extra_homes=()):
     # Calculate after all copies import to avoid partial totals for a session in two homes.
     for sid, row in unique.items():
         turn = row.pop('turn')
+        local_login = row['localLogin']
+        hint = row.pop('resetHint')
+        response = row.pop('response')
         row['usage'], row['turnUsage'] = session_metrics(db, sid, turn)
+        # Only the last completed request in this turn can supply an account hint.
+        # Older requests never fill a newly started turn.
+        request = last = None
+        if turn and not row['pendingBytes']:
+            if row['turnUsage']['requests']:
+                last = db.execute('''SELECT at,model,usage FROM events WHERE session=? AND turn=?
+                                     ORDER BY at DESC,rowid DESC LIMIT 1''',(sid,turn)).fetchone()
+                if last: request = response_key(last[0], last[1], json.loads(last[2]))
+            if response and response[0] == turn:
+                # The event may be newer than the latest counters or carry their
+                # earlier completion time. Never reuse the previous response's quota.
+                if not request or response[1][0] > request[0]:
+                    hint = None
+                    request = response[1]
+                elif response[1][2:] == request[2:]:
+                    request = response[1]
+        if request and request[0] >= (row.get('turnStartedAt') or 0):
+            at = row['requestAt'] = request[0]
+            if row['provider'] == 'easycli': row['request'] = request
+            if row['provider'] == 'codex' and hint and last and hint[0] == last[0]:
+                row['weeklyReset'] = hint[1]
+            if local_login and ledger:
+                try:
+                    row['requestAccount'] = account_at(ledger, at)
+                    if not row['requestAccount'] and not row['accountId'] and not row.get('weeklyReset'):
+                        # The newest response may predate the next recorder poll. A
+                        # prior observation is labelled separately and expires quickly.
+                        previous = db.execute('''SELECT at FROM events WHERE session=? AND turn=?
+                            AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 20''',
+                            (sid,turn,max(now-120,row.get('turnStartedAt') or 0),at-0.001))
+                        for item, in previous:
+                            seen = account_at(ledger, item)
+                            if seen:
+                                row['lastObserved'] = [item, seen]
+                                break
+                except sqlite3.Error: pass
         row['activity'] = recent_counts(now, ((at, json.loads(u)['total_tokens']) for at, u in
             db.execute('SELECT at,usage FROM events WHERE session=? AND at>? AND at<=?', (sid, now-300, now))))
+    if ledger: ledger.close()
     # Each poll has its own process. Persist summary cursors before it exits.
     db.commit()
     tools, warning = recent_tools(root, now)
