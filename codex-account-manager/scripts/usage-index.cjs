@@ -14,7 +14,8 @@ function claudeHomes(){
 }
 function localSources(home=os.homedir()){
   const extraHomes=[],openCodePaths=[];
-  const base=path.join(home,'.local','share','opencode');
+  const bases=new Set([path.join(home,'.local','share','opencode')]);
+  if(home===os.homedir() && process.env.XDG_DATA_HOME)bases.add(path.join(process.env.XDG_DATA_HOME,'opencode'));
   try{
     for(const n of fs.readdirSync(home)){
       if(!/^\.codex(?:-[A-Za-z0-9._-]+)?$/.test(n))continue;
@@ -22,7 +23,7 @@ function localSources(home=os.homedir()){
       if(['sessions','archived_sessions'].some(sub=>fs.existsSync(path.join(dir,sub)))&&fs.lstatSync(dir).isDirectory())extraHomes.push(dir);
     }
   }catch{}
-  try{
+  for(const base of bases)try{
     for(const n of fs.readdirSync(base)){
       if(/^opencode(?:-[A-Za-z0-9._-]+)?\.db$/.test(n))openCodePaths.push(path.join(base,n));
     }
@@ -31,8 +32,8 @@ function localSources(home=os.homedir()){
 }
 function run(payload,timeout){
   return new Promise((resolve,reject)=>{
-    const child=spawn(process.env.CODEX_ACCOUNT_PYTHON||'python3',[path.join(__dirname,'usage-index.py')],
-      {stdio:['pipe','pipe','pipe'],env:{...process.env,CODEX_ACCOUNT_NODE:process.execPath}});
+    const child=spawn(process.env.CODEX_ACCOUNT_PYTHON||(process.platform==='win32'?'python':'python3'),[path.join(__dirname,'usage-index.py')],
+      {windowsHide:true,stdio:['pipe','pipe','pipe'],env:{...process.env,CODEX_ACCOUNT_NODE:process.execPath}});
     let out='';const timer=setTimeout(()=>child.kill('SIGTERM'),timeout);timer.unref();
     child.stdout.on('data',b=>out+=b);child.stderr.resume();
     child.once('error',()=>{clearTimeout(timer);reject(new Error('Usage tracking requires Python 3.'));});

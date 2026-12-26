@@ -44,6 +44,10 @@ function normalizeUsage(raw) {
 function identity(a) {
   return a?.type==='chatgpt' ? {type:a.type,email:a.email ?? null,planType:a.planType ?? null}:null;
 }
+function sameUser(a, b) {
+  const left=a?.identity?.email?.trim().toLowerCase(),right=b?.identity?.email?.trim().toLowerCase();
+  return !!left && left===right;
+}
 function validateLabel(label) {
   if(typeof label!=='string'||!label.trim()||label.length>64||/[\x00-\x1f]/.test(label)) throw new Error('Enter an account name of 1–64 characters.');
   return label.trim();
@@ -122,13 +126,12 @@ class Manager {
     const exact=db.accounts.filter(a=>{try{return authBytes(this.auth(a.id)).equals(snap.bytes);}catch{return false;}});
     if(exact.length===1) return exact[0];
     if(snap.usage?.accountId) {
-      const ids=db.accounts.filter(a=>a.usage?.accountId===snap.usage.accountId);
+      const ids=db.accounts.filter(a=>a.usage?.accountId===snap.usage.accountId &&
+        (!a.identity?.email || !snap.identity?.email || sameUser(a,snap)));
       if(ids.length===1) return ids[0];
       if(ids.length>1) return null;
     }
-    const candidates=db.accounts.filter(a=>snap.usage?.accountId && a.usage?.accountId
-      ? snap.usage.accountId===a.usage.accountId
-      : snap.identity?.email && a.identity?.email===snap.identity.email);
+    const candidates=db.accounts.filter(a=>!(snap.usage?.accountId && a.usage?.accountId) && sameUser(a,snap));
     return candidates.length===1 ? candidates[0]:null;
   }
   applySnapshot(account,snap) {
@@ -261,9 +264,15 @@ class Manager {
       const bytes=authBytes(path.join(login.home,'auth.json'));
       await this.locked(async()=>{
         const db=this.db(); let a=login.replaceId ? this.find(db,login.replaceId):null;
-        if(a?.identity?.email && a.identity.email!==info.email) throw new Error('You signed into a different account. Connect it under a new name.');
+        if(a?.identity?.email && !sameUser(a,{identity:info})) throw new Error('You signed into a different account. Connect it under a new name.');
         if(a?.usage?.accountId && usage?.accountId && a.usage.accountId!==usage.accountId) throw new Error('You selected a different workspace. Connect it as a separate account.');
-        if(!a) a=db.accounts.find(a=>usage?.accountId && a.usage?.accountId===usage.accountId);
+        // A shared workspace may have multiple people. A discovery hint, an
+        // email alone or a workspace alone cannot authorize replacing a login.
+        if(!a) {
+          const matches=db.accounts.filter(account=>usage?.accountId && account.usage?.accountId===usage.accountId &&
+            sameUser(account,{identity:info}));
+          if(matches.length===1) a=matches[0];
+        }
         if(!a) {a={id:randomUUID(),label:login.label,savedAt:iso()};db.accounts.push(a);}
         if(fs.existsSync(this.auth(a.id))) this.backup(authBytes(this.auth(a.id)));
         atomic(this.auth(a.id),bytes);this.applySnapshot(a,{identity:info,usage,error:usageError,tokenUsage,tokenError});this.write(db);
@@ -279,7 +288,7 @@ class Manager {
     const login=this.login; if(!login || !['starting','waiting'].includes(login.status)) return {ok:true};
     login.status='cancelled'; await this.cleanLogin(login); return {ok:true};
   }
-  async switchAccount(id,{quitApp,reopenApp}={}) {
+  async switchAccount(id,{quitApp,reopenApp,manual=false}={}) {
     return this.locked(async()=>{
       const db=this.db(); const target=this.find(db,id);
       const original=await this.activeSnapshot(false);
@@ -307,7 +316,7 @@ class Manager {
         db.switch={status:'reopening',label:target.label,at:iso()};this.write(db);
         await reopenApp();
         db.switch={status:'complete',label:target.label,at:iso()};this.write(db);
-        return {ok:true,message:`Selected ${target.label} and reopened the app.`};
+        return {ok:true,message:manual ? 'Account selected. Start Codex to use the new login.' : `Selected ${target.label} and reopened the app.`};
       }catch(e){
         if(changed) {
           if(backup) atomic(this.activeAuth,backup); else fs.rmSync(this.activeAuth,{force:true});

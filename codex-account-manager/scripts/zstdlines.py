@@ -1,7 +1,7 @@
 """Line streaming for Codex rollouts that Codex compressed to .jsonl.zst.
 
-Python 3.9 has no zstd module, so decompression runs in Node's built-in zlib zstd
-(Node 22.15+). CODEX_ACCOUNT_NODE names the Node binary; the dashboard passes its own.
+Packaged builds use Python 3.14. Older interpreters fall back to the Node 22.15+
+zstd reader via CODEX_ACCOUNT_NODE.
 """
 import os
 import subprocess
@@ -12,9 +12,23 @@ ZSTD = ("const z=require('zlib'),fs=require('fs');if(typeof z.createZstdDecompre
 
 
 def decompressed(path, handle):
-    """Stream a .zst rollout through Node's built-in zstd (Node 22.15+). Returns bytes read."""
+    """Stream a .zst rollout into complete records and return the bytes read."""
+    try:
+        from compression import zstd  # Bundled CPython 3.14
+    except ImportError:
+        pass
+    else:
+        total = 0
+        try:
+            with zstd.open(path, 'rb') as stream:
+                for line in stream:
+                    total += len(line)
+                    if line.endswith(b'\n'): handle(line)
+            return total
+        except (zstd.ZstdError, EOFError) as error:
+            raise RuntimeError('zstd read failed') from error
     node = os.environ.get('CODEX_ACCOUNT_NODE') or 'node'
-    proc = subprocess.Popen([node, '-e', ZSTD, path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen([node, '-e', ZSTD, path], stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     total = 0
     try:
         for line in proc.stdout:
