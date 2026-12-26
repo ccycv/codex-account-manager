@@ -1,0 +1,23 @@
+{
+  "name": "codex-account-manager",
+  "productName": "Codex Account Manager",
+  "version": "2.0.0",
+  "description": "A desktop home for local AI sessions, accounts and usage",
+  "private": true,
+  "author": "Codex Account Manager contributors",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "build:web": "node desktop/build-web.cjs",
+    "start": "npm run build:web && electron .",
+    "test": "node desktop/test.cjs",
+    "test:desktop": "npm run build:web && node desktop/smoke.cjs",
+    "package": "npm run build:web && node desktop/package.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1",
+    "three": "0.188.0"
+  }
+}

@@ -3,6 +3,7 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 if(process.platform!=='darwin') throw new Error('This launcher installer targets macOS.');
 const root=path.join(os.homedir(),'Applications','Codex Account Manager.app');
+if(fs.existsSync(path.join(root,'Contents','Resources','app.asar'))) throw new Error('Account Manager desktop is already installed.');
 const binary=path.join(root,'Contents','MacOS','AccountManager');
 fs.mkdirSync(path.dirname(binary),{recursive:true});
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";

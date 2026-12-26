@@ -4,3 +4,7 @@ node_modules/
 .DS_Store
 __pycache__/
 *.pyc
+
+dist/
+/codex-account-manager/web/scene.bundle.js*
+/output/playwright/

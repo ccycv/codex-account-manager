@@ -1,13 +1,15 @@
 'use strict';
 // Opens a sign-in link in a browser window that does not share the user's normal
 // session. Chromium-family browsers get a dedicated profile directory plus their
-// private-mode flag; Firefox gets a private window. macOS only, like the app.
+// private-mode flag; Firefox gets a private window.
+const {launch: launchProcess, externalEnvironment} = require('./shell.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
-const execFileAsync = promisify(execFile);
+const run = promisify(execFile);
+const execFileAsync = (command, args, options) => run(command, args, {...options, env: externalEnvironment(), windowsHide: true});
 
 const CANDIDATES = [
   {name: 'Google Chrome', app: 'Google Chrome.app', flag: '--incognito'},
@@ -24,43 +26,66 @@ function appDirs(home = os.homedir()) {
 function defaultProfileDir(home = os.homedir()) {
   return path.join(home, '.codex-account-manager', 'browser-profile');
 }
-function configuredBrowser(env = process.env, exists = fs.existsSync) {
+function configuredBrowser(env = process.env, exists = fs.existsSync, platform = process.platform) {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
   let value = String(env.CODEX_ACCOUNT_PRIVATE_BROWSER || '').trim();
   if (!value) return null;
   if (value === '~' || value.startsWith('~/')) value = path.join(os.homedir(), value.slice(1));
-  const app = path.resolve(value);
+  const app = paths.resolve(value);
   try {if (!exists(app)) return null;} catch {return null;}
-  const base = path.basename(app);
+  const base = paths.basename(app);
   const firefox = /^firefox/i.test(base);
-  return {name: base.replace(/\.app$/i, ''), app, firefox, flag: firefox ? undefined : '--incognito'};
+  return {name: base.replace(/\.app$/i, ''), app, firefox, flag: /edge/i.test(base) ? '--inprivate' : '--incognito'};
 }
 function findBrowser({platform = process.platform, exists = fs.existsSync, dirs = appDirs(), env = process.env} = {}) {
-  if (platform !== 'darwin') return null;
-  const configured = configuredBrowser(env, exists);
+  const configured = configuredBrowser(env, exists, platform);
   if (configured) return configured;
+  if (platform === 'win32' || platform === 'linux') {
+    const win = platform === 'win32';
+    const roots = win ? [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean) :
+      ['/usr/bin', '/usr/local/bin', '/snap/bin'];
+    const names = win ? ['Google/Chrome/Application/chrome.exe', 'Chromium/Application/chrome.exe',
+      'BraveSoftware/Brave-Browser/Application/brave.exe', 'Microsoft/Edge/Application/msedge.exe',
+      'Vivaldi/Application/vivaldi.exe', 'Mozilla Firefox/firefox.exe'] :
+      ['google-chrome', 'chromium', 'brave-browser', 'microsoft-edge', 'vivaldi', 'firefox'];
+    for (const [i, file] of names.entries()) {
+      for (const dir of roots) {
+        const app = (win ? path.win32 : path.posix).join(dir, file);
+        if (exists(app)) return {...CANDIDATES[i], app};
+      }
+    }
+    return null;
+  }
+  if (platform !== 'darwin') return null;
   for (const candidate of CANDIDATES) {
     for (const dir of dirs) {
-      const app = path.join(dir, candidate.app);
+      const app = path.posix.join(dir, candidate.app);
       try {if (exists(app)) return {...candidate, app};} catch {}
     }
   }
   return null;
 }
-function buildPrivateCommand(browser, url, profileDir) {
-  const parsed = new URL(url);
-  if (parsed.protocol !== 'https:') throw new Error('The sign-in link must use HTTPS.');
-  if (browser.firefox) return {command: '/usr/bin/open', args: ['-na', browser.app, '--args', browser.privateFlag, url]};
-  if (!profileDir) throw new Error('A private browser profile directory is required.');
-  return {command: '/usr/bin/open', args: ['-na', browser.app, '--args',
-    `--user-data-dir=${profileDir}`, browser.flag || '--incognito', '--no-first-run', '--no-default-browser-check', url]};
+function signInUrl(value) {
+  const url = new URL(value);
+  if (url.origin !== 'https://auth.openai.com' || url.username || url.password) {
+    throw new Error('Sign-in requires an OpenAI HTTPS link.');
+  }
 }
-async function openPrivate(url, {profileDir = defaultProfileDir(), browser, runner = execFileAsync,
+function buildPrivateCommand(browser, url, profileDir, platform = 'darwin') {
+  signInUrl(url);
+  if (!browser.firefox && !profileDir) throw new Error('A private browser profile directory is required.');
+  const args = browser.firefox ? ['-private-window', url] :
+    ['--user-data-dir=' + profileDir, browser.flag || '--incognito', '--no-first-run', '--no-default-browser-check', url];
+  return platform === 'darwin' ? {command: '/usr/bin/open', args: ['-na', browser.app, '--args', ...args]}
+    : {command: browser.app, args};
+}
+async function openPrivate(url, {profileDir = defaultProfileDir(), browser, runner,
   platform = process.platform, exists = fs.existsSync, dirs = appDirs(), env = process.env} = {}) {
-  if (platform !== 'darwin') return {opened: false, reason: 'Private sign-in windows currently support macOS only.'};
+  runner ||= platform === 'darwin' ? execFileAsync : launchProcess;
   const selected = browser === undefined ? findBrowser({platform, exists, dirs, env}) : browser;
   if (!selected) return {opened: false, reason: 'No private-mode browser was found. Install Chrome, Chromium, Brave, Edge, Vivaldi, or Firefox.'};
   let launch;
-  try {launch = buildPrivateCommand(selected, url, profileDir);}
+  try {launch = buildPrivateCommand(selected, url, profileDir, platform);}
   catch {return {opened: false, browser: selected.name, reason: 'The sign-in link is not valid.'};}
   if (!selected.firefox) {
     try {fs.mkdirSync(profileDir, {recursive: true, mode: 0o700}); fs.chmodSync(profileDir, 0o700);}
@@ -77,10 +102,11 @@ module.exports = {findBrowser, buildPrivateCommand, openPrivate, defaultProfileD
 
 // Use the system default browser and its existing regular profile.
 async function openRegular(url, {runner = execFileAsync, platform = process.platform} = {}) {
-  try {if (new URL(url).protocol !== 'https:') throw new Error();}
+  try {signInUrl(url);}
   catch {return {opened:false, reason:'The sign-in link is not valid.'};}
-  if (platform !== 'darwin') return {opened:false, reason:'Automatic sign-in launch currently supports macOS only.'};
-  try {await runner('/usr/bin/open', [url], {timeout:10000}); return {opened:true, browser:'default browser'};}
+  const command = platform === 'darwin' ? '/usr/bin/open' : platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
+  const args = platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
+  try {await runner(command, args, {timeout:10000}); return {opened:true, browser:'default browser'};}
   catch {return {opened:false, reason:'The regular browser could not be opened.'};}
 }
 module.exports.openRegular = openRegular;

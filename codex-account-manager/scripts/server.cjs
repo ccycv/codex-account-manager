@@ -1,10 +1,11 @@
 'use strict';
-const fs=require('node:fs');
+const {asset,headers}=require('./assets.cjs');
+const {discover}=require('./discovery.cjs');
 const path=require('node:path');
 const http=require('node:http');
 const {randomBytes,timingSafeEqual}=require('node:crypto');
 const {Manager,atomic}=require('./manager.cjs');
-const {desktopLifecycle}=require('./desktop.cjs');
+const {desktopLifecycle,appPath}=require('./desktop.cjs');
 const {startTracker}=require('./local-tracker.cjs');
 const {startSessions}=require('./live-sessions.cjs');
 const {startUsageIndex}=require('./usage-index.cjs');
@@ -14,7 +15,6 @@ async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,tr
   const token=randomBytes(32).toString('hex'); let origin;
   let operation=null;
   let sessions=null,usage=usageIndex;
-  const web=path.join(__dirname,'../web');
   // Keep the chosen browser mode for this login, including retries.
   async function openSignIn() {
     const login=manager.login;
@@ -36,12 +36,11 @@ async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,tr
     return candidate.length===expected.length && timingSafeEqual(candidate,expected);
   }
   const server=http.createServer(async(req,res)=>{
-    res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
-    res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    for(const [key,value] of Object.entries(headers)) res.setHeader(key,value);
     if(req.headers.host!==new URL(origin).host) return json(res,403,{error:'Invalid host.'});
-    const url=new URL(req.url,origin);
-    if(url.pathname==='/api/health' && req.method==='GET') return json(res,200,{ok:true,app:'codex-account-manager'});
+    let url;
+    try {url=new URL(req.url,origin);} catch {return json(res,400,{error:'Invalid URL.'});}
+    if(url.pathname==='/api/health' && req.method==='GET') return json(res,200,{ok:true,app:'codex-account-manager',version:2});
     if(url.pathname.startsWith('/api/')) {
       if(!auth(req)) return json(res,401,{error:'Open this dashboard from the Account Manager plugin.'});
       if(req.headers.origin && req.headers.origin!==origin) return json(res,403,{error:'Invalid origin.'});
@@ -51,10 +50,11 @@ async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,tr
           if(!usage) return json(res,200,{loading:true});
           return json(res,200,await usage.query(Object.fromEntries(url.searchParams)));
         }
-        if(req.method==='GET' && url.pathname==='/api/state') return json(res,200,{...manager.publicState(),operation});
+        if(req.method==='GET' && url.pathname==='/api/state') return json(res,200,{...manager.publicState(),operation,platform:process.platform,manualSwitch:process.platform!=='darwin'||!appPath(),version:2});
         if(req.method!=='POST') return json(res,405,{error:'Method not allowed.'});
         if(!String(req.headers['content-type']||'').startsWith('application/json')) return json(res,415,{error:'JSON required.'});
         const input=await body(req);let result;
+        if(url.pathname==='/api/discover') return json(res,200,await discover(input.sources,manager.db().accounts));
         if(manager.login && ['starting','waiting','saving'].includes(manager.login.status) && !['/api/login/cancel','/api/login/open'].includes(url.pathname))
           throw new Error('Finish or cancel the account connection before starting another operation.');
         if(operation?.status==='running' && url.pathname!=='/api/login/cancel') throw new Error('An account operation is already running.');
@@ -86,16 +86,16 @@ async function serve({manager=new Manager(),port=0,lifecycle=desktopLifecycle,tr
         return json(res,200,result);
       }catch(e){return json(res,400,{error:e.message});}
     }
-    const files={'/':'index.html','/app.js':'app.js','/analytics.js':'analytics.js','/usage-page.js':'usage-page.js','/usage.js':'usage.js','/privacy.js':'privacy.js','/style.css':'style.css'};
-    if(req.method!=='GET'||!files[url.pathname]) return json(res,404,{error:'Not found.'});
-    const ext=path.extname(files[url.pathname]);res.setHeader('Content-Type',ext==='.js'?'text/javascript':ext==='.css'?'text/css':'text/html');
-    res.end(fs.readFileSync(path.join(web,files[url.pathname])));
+    const file=req.method==='GET' && await asset(url.pathname);
+    if(!file) return json(res,404,{error:'Not found.'});
+    res.setHeader('Content-Type',file.type);
+    res.end(file.body);
   });
   server.requestTimeout=30000;server.headersTimeout=10000;
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   origin=`http://127.0.0.1:${server.address().port}`;
   const url=origin+'/#'+token;
-  atomic(path.join(manager.root,'dashboard.json'),JSON.stringify({pid:process.pid,url,origin,token}));
+  atomic(path.join(manager.root,'dashboard.json'),JSON.stringify({pid:process.pid,url,origin,token,version:2}));
   if(trackLocal){const stop=startTracker(manager);server.once('close',stop);sessions=startSessions(manager);server.once('close',sessions.stop);usage=startUsageIndex(manager);server.once('close',usage.stop);}
   return {server,url,token,origin,manager};
 }

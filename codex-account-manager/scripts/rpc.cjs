@@ -2,11 +2,21 @@
 const {spawn} = require('node:child_process');
 const readline = require('node:readline');
 const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
 
 function codexBinary() {
+  const win = process.platform === 'win32';
   const choices = [process.env.CODEX_ACCOUNT_BINARY,
     '/Applications/ChatGPT.app/Contents/Resources/codex',
-    '/Applications/Codex.app/Contents/Resources/codex'];
+    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+    '/Applications/Codex.app/Contents/Resources/codex',
+    path.join(os.homedir(), '.local', 'bin', process.platform==='win32' ? 'codex.exe' : 'codex'),
+    path.join(os.homedir(), '.codex', 'packages', 'standalone', 'current', 'bin', process.platform==='win32' ? 'codex.exe' : 'codex'),
+    ...(win ? [path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
+      'npm','node_modules','@openai','codex','node_modules','@openai', 'codex-win32-' + process.arch,
+      'vendor', (process.arch==='arm64'?'aarch64':'x86_64')+'-pc-windows-msvc','codex','codex.exe')]
+      : ['/opt/homebrew/bin/codex', '/usr/local/bin/codex'])];
   return choices.find(p => p && fs.existsSync(p)) || 'codex';
 }
 
@@ -27,9 +37,9 @@ class CodexRpc {
   constructor(home, {binary = codexBinary(), timeout = 25000, onNotification = () => {}} = {}) {
     this.pending = new Map(); this.id = 0; this.timeout = timeout; this.closed = false;
     const env = {...process.env, CODEX_HOME: home};
-    delete env.OPENAI_API_KEY; delete env.CODEX_API_KEY;
+    delete env.ELECTRON_RUN_AS_NODE; delete env.OPENAI_API_KEY; delete env.CODEX_API_KEY;
     this.child = spawn(binary, ['app-server', '-c', 'cli_auth_credentials_store="file"'],
-      {cwd: home, env, stdio: ['pipe', 'pipe', 'ignore']});
+      {cwd: home, env, windowsHide:true, stdio: ['pipe', 'pipe', 'ignore']});
     this.exited = new Promise(resolve => {
       this.child.once('exit', () => {this.failAll(new RpcError('unavailable', 'Account service stopped.')); resolve();});
       this.child.once('error', () => {this.failAll(new RpcError('unavailable', 'Could not start the Codex account service.')); resolve();});
@@ -62,7 +72,7 @@ class CodexRpc {
     });
   }
   async init() {
-    await this.request('initialize', {clientInfo:{name:'codex-account-manager',version:'1.0.0'},capabilities:{experimentalApi:true}});
+    await this.request('initialize', {clientInfo:{name:'codex-account-manager',version:'2.0.0'},capabilities:{experimentalApi:true}});
     this.child.stdin.write('{"method":"initialized"}\n');
     return this;
   }

@@ -12,7 +12,7 @@ test('browser detection prefers Chrome and checks both Applications folders',()=
   assert.equal(browser.name,'Google Chrome');assert.equal(browser.app,'/Applications/Google Chrome.app');
   const home=findBrowser({platform:'darwin',dirs,env:{},exists:p=>p.endsWith('/Applications/Firefox.app')});
   assert.equal(home.name,'Firefox');assert.equal(home.firefox,true);
-  assert.equal(findBrowser({platform:'linux',dirs,env:{},exists:()=>true}),null);
+  assert.equal(findBrowser({platform:'linux',dirs,env:{},exists:()=>true}).app,'/usr/bin/google-chrome');
 });
 
 test('an explicit browser path overrides detection',()=>{
@@ -36,12 +36,12 @@ test('Firefox uses a private window without managing a profile',()=>{
 test('openPrivate creates an owner-only profile and reports the launched browser',async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'account-manager-browser-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const profileDir=path.join(root,'profile');let call=null;
-  const result=await openPrivate(url,{profileDir,browser:chrome,runner:async(command,args,options)=>{call={command,args,options};}});
+  const result=await openPrivate(url,{platform:'darwin',profileDir,browser:chrome,runner:async(command,args,options)=>{call={command,args,options};}});
   assert.deepEqual(result,{opened:true,browser:'Google Chrome'});
   assert.equal(call.command,'/usr/bin/open');
   assert.deepEqual(call.args,['-na','/Applications/Google Chrome.app','--args',`--user-data-dir=${profileDir}`,'--incognito','--no-first-run','--no-default-browser-check',url]);
   assert.equal(call.options.timeout,10000);
-  assert.equal(fs.statSync(profileDir).mode&0o777,0o700);
+  if(process.platform!=='win32')assert.equal(fs.statSync(profileDir).mode&0o777,0o700);
 });
 
 test('openPrivate never surfaces launch errors or the sign-in link',async t=>{
@@ -57,7 +57,7 @@ test('openPrivate falls back safely when no private-mode browser exists',async()
   assert.equal(result.opened,false);assert.match(result.reason,/No private-mode browser/);assert.equal(ran,false);
   const invalid=await openPrivate('http://auth.openai.com/x',{browser:chrome,profileDir:'/tmp/unused',runner:async()=>{throw new Error('should not run');}});
   assert.equal(invalid.opened,false);assert.match(invalid.reason,/not valid/);
-  assert.equal((await openPrivate(url,{platform:'linux',browser:chrome,runner:async()=>{}})).opened,false);
+  assert.equal((await openPrivate(url,{platform:'linux',dirs:[],env:{},exists:()=>false})).opened,false);
 });
 
 test('regular sign-in uses default browser without private flags and rejects non-HTTPS',async()=>{

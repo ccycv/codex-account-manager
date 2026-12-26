@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Incremental, read-only Codex rollout scanner. Persist counters, never prompt text."""
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
 import sqlite3
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(__file__))
+from locks import exclusive  # noqa: E402
+from observed import account_at, MAX_OBSERVATION_GAP  # noqa: E402
 
 DAY = 86400
 
@@ -54,39 +57,43 @@ def observe(db, data, now):
         # stopped while accounts were switched, the next observation differs and
         # no interval is created. Slow scans (large session histories) simply
         # create longer intervals for the same unchanged account.
-        if current and current == previous.get('account') and 0 < now - previous['at'] <= 3600:
+        if current and current == previous.get('account') and 0 < now - previous['at'] <= MAX_OBSERVATION_GAP:
             db.execute('INSERT INTO intervals VALUES (?,?,?)', (previous['at'], now, current))
     db.execute("INSERT OR REPLACE INTO meta VALUES ('observation',?)", (json.dumps({'at': now, 'account': current}),))
 
-def account_at(db, at):
-    if at is None: return None
-    row = db.execute('SELECT account FROM intervals WHERE start<=? AND end>=? ORDER BY start DESC LIMIT 1', (at, at)).fetchone()
-    return row[0] if row else None
-
 def parse_event(db, line, state):
     # Avoid parsing content-bearing lines. No conversation text leaves this process.
-    if not any(marker in line for marker in (b'"token_count"', b'"session_meta"', b'"turn_context"')):
+    if not any(marker in line for marker in (b'"token_count"', b'"session_meta"', b'"turn_context"', b'"task_started"')):
         return
     try: event = json.loads(line)
     except (ValueError, UnicodeDecodeError): return
+    if not isinstance(event, dict): return
     payload = event.get('payload') or {}
     if not isinstance(payload, dict): return
     kind = event.get('type')
     if kind == 'session_meta':
+        # A fork can contain the original session header after its own.
+        if state.get('metadata_seen'): return
+        state['metadata_seen'] = True
         state['session'] = payload.get('id') or payload.get('session_id') or state['session']
         state['created'] = stamp(payload.get('timestamp')) or stamp(event.get('timestamp')) or 0
         state['provider'] = payload.get('model_provider') or 'unknown'
         return
-    if kind == 'turn_context':
+    at = stamp(event.get('timestamp'))
+    if at is None or at < state['created']: return
+    if kind == 'turn_context' or (kind == 'event_msg' and payload.get('type') == 'task_started'):
         turn = payload.get('turn_id')
         if turn and turn != state['turn']:
             state['turn'] = turn
-            state['turn_at'] = stamp(event.get('timestamp'))
+            state['turn_at'] = stamp(payload.get('started_at')) or at
         return
     if kind != 'event_msg' or payload.get('type') != 'token_count': return
     info = payload.get('info') or {}
-    current = (info.get('total_token_usage') or {}).get('total_tokens')
-    last = (info.get('last_token_usage') or {}).get('total_tokens')
+    if not isinstance(info, dict): return
+    total, usage = info.get('total_token_usage'), info.get('last_token_usage')
+    if not isinstance(total, dict) or not isinstance(usage, dict): return
+    current, last = total.get('total_tokens'), usage.get('total_tokens')
+    if usage.get('input_tokens') == 0 and usage.get('output_tokens') == 0 and last: return
     if not isinstance(current, int) or isinstance(current, bool) or current < 0: return
     previous = state['previous']
     state['previous'] = current
@@ -96,8 +103,6 @@ def parse_event(db, line, state):
     if previous == current: return
     delta = last if isinstance(last, int) and not isinstance(last, bool) and 0 <= last <= current else 0
     if delta <= 0: return
-    at = stamp(event.get('timestamp'))
-    if at is None or at < state['created']: return # copied pre-fork history
     if state['provider'] != 'openai': return # no attribution of other provider tokens to ChatGPT
     day = dt.datetime.fromtimestamp(at, dt.timezone.utc).date().isoformat()
     # A replayed/copy of the same turn counter is one event, not another charge.
@@ -125,7 +130,8 @@ def scan(db, homes, budget):
         keys = ['offset','previous','session','created','turn','turn_at','provider']
         state = dict(zip(keys, row)) if row else dict(offset=0, previous=None, session=fid, created=0, turn=None, turn_at=None, provider='unknown')
         if stat.st_size < state['offset']: # rewritten file; event IDs suppress copied history
-            state.update(offset=0, previous=None, turn=None, turn_at=None)
+            state.update(offset=0, previous=None, turn=None, turn_at=None, session=fid, created=0, provider='unknown')
+        state['metadata_seen'] = bool(state['offset'] and (state['created'] or state['session'] != fid))
         if stat.st_size == state['offset']: continue
         if consumed >= budget:
             pending += stat.st_size-state['offset']; continue
@@ -147,12 +153,12 @@ def scan(db, homes, budget):
     # A just-started turn can precede the next observation. Attribute only once its
     # start is bracketed by two observations of the same selected account.
     started = float(db.execute("SELECT value FROM meta WHERE key='started'").fetchone()[0])
-    for key, at in db.execute('SELECT id,turn_at FROM events WHERE account IS NULL AND turn_at>=?', (started,)).fetchall():
-        account = account_at(db, at)
-        if account: db.execute('UPDATE events SET account=? WHERE id=?', (account, key))
-    db.commit()
-    # Keep the attribution index useful for the unassigned backfill above.
     db.execute('CREATE INDEX IF NOT EXISTS event_backfill ON events(account,turn_at)')
+    # All requests with the same observation time have the same lookup result.
+    # Never reassign a previously identified request or touch its token count.
+    for (at,) in db.execute('SELECT DISTINCT turn_at FROM events WHERE account IS NULL AND turn_at>=?', (started,)).fetchall():
+        account = account_at(db, at)
+        if account: db.execute('UPDATE events SET account=? WHERE account IS NULL AND turn_at=?', (account, at))
     db.commit()
 
 def summary(db, now):
@@ -183,7 +189,7 @@ def main():
     os.makedirs(data['root'], mode=0o700, exist_ok=True)
     # Serialize dashboard and account-removal scans, including separate processes.
     lock = open(os.path.join(data['root'], 'scan.lock'), 'a')
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    exclusive(lock)
     db = connect(data['root'])
     now = time.time()
     observe(db, data, now)

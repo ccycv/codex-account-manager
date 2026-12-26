@@ -185,7 +185,7 @@ window.UsagePage=(()=>{
     const notes=['Estimated API costs exclude subscription charges.',
       `OpenAI rates checked ${new Date(data.pricing.openai.checkedAt+'T12:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}. Claude rates checked ${data.pricing.anthropic.checkedAt}.`,
       'Codex logs do not record Fast mode, so Codex requests use Standard rates.',
-      'Local time. Includes Codex, Codex via EasyCLI, Claude Code profiles and OpenCode on this Mac. Unassigned usage counts toward the total.'];
+      'Local time. Includes Codex, Codex via EasyCLI, Claude Code profiles and OpenCode on this device. Unassigned usage counts toward the total.'];
     if(data.providers.some(p=>p.id==='opencode'))notes.push('OpenCode uses recorded model costs when available and local model rates otherwise. Free models count as $0.');
     if(data.totals.costUnsplit)notes.push('OpenCode costs without a matching token breakdown appear under “No split”.');
     if(data.unpricedModels.length)notes.push('No local rate for '+data.unpricedModels.join(', ')+'. Their tokens count, their cost does not.');
@@ -240,7 +240,11 @@ window.UsagePage=(()=>{
   $('u-chart').addEventListener('pointermove',tip);$('u-chart').addEventListener('pointerleave',hideTip);
   new ResizeObserver(()=>{if(data&&page==='usage'&&opts.measure!=='limits')drawChart();}).observe($('u-chart'));
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&page==='usage')load();});
-  const api={show(){render();load();},render(){projectAliases=new Map();render();},onState(){
+  const api={filterTool(provider){
+    opts.provider=provider;opts.account='all';opts.measure='tokens';
+    pref('usage-provider',provider);pref('usage-account','all');pref('usage-measure','tokens');
+    data=null;expanded=false;showPage('usage');
+  },show(){render();load();},render(){projectAliases=new Map();render();},onState(){
     if(page!=='usage')return;
     const sig=JSON.stringify([state?.accounts?.map(a=>[a.id,a.label,a.current,a.usage?.checkedAt,a.status,a.stale,Usage.accountPlan(a).label]),state?.operation,privacy]);
     if(sig===lastState)return;lastState=sig;

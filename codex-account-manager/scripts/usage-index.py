@@ -8,7 +8,6 @@ Run with a JSON command on stdin: {"cmd": "index"|"query", ...}.
 from contextlib import closing
 import bisect
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import math
@@ -21,6 +20,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from zstdlines import decompressed  # noqa: E402  (shared with live-sessions.py)
+from rates import rates_for  # noqa: E402
+from locks import exclusive  # noqa: E402
 from cachedb import recovering  # noqa: E402
 
 PRICING = json.loads(Path(__file__).with_name('session-pricing.json').read_text())
@@ -43,15 +44,6 @@ def count(value):
 
 def pricing_version(table):
     return hashlib.sha256(json.dumps(table, sort_keys=True).encode()).hexdigest()[:16]
-
-
-def rates_for(table, model):
-    if not model: return None
-    if model in table: return table[model]
-    # Dated or decorated IDs (e.g. "claude-opus-5-5[1m]") use their base model's rates.
-    for key in sorted(table, key=len, reverse=True):
-        if model.startswith(key + '-') or model.startswith(key + '['): return table[key]
-    return None
 
 
 def opencode_rates(model):
@@ -109,7 +101,7 @@ def connect(root):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(root, 0o700)
     path = root / 'usage.sqlite'
-    db = sqlite3.connect(path, timeout=20)
+    db = sqlite3.connect(path.resolve().as_uri(), uri=True, timeout=20)
     os.chmod(path, 0o600)
     db.execute('PRAGMA journal_mode=WAL')
     db.executescript('''
@@ -129,6 +121,8 @@ def connect(root):
         db.execute('CREATE INDEX IF NOT EXISTS request_time ON requests(at)')
         db.execute("INSERT OR REPLACE INTO meta VALUES ('format',?)", (FORMAT,))
         db.execute("INSERT OR REPLACE INTO meta VALUES ('started',?)", (str(time.time()),))
+    db.execute("""CREATE INDEX IF NOT EXISTS recent_tools ON requests(at DESC)
+                  WHERE provider IN ('opencode','claude-code')""")
     # Preserve the existing request history and avoid rewriting unrelated providers.
     standard = pricing_version({k: v for k, v in PRICING.items() if k != 'opencode'})
     opencode_version = pricing_version(PRICING['opencode'])
@@ -175,6 +169,7 @@ def codex_line(db, line, state, cutoff):
     if not any(m in line for m in (b'"session_meta"', b'"turn_context"', b'"token_count"', b'"task_started"')): return
     try: event = json.loads(line)
     except (ValueError, UnicodeDecodeError): return
+    if not isinstance(event, dict): return
     p = event.get('payload')
     if not isinstance(p, dict): return
     kind = event.get('type'); at = stamp(event.get('timestamp')) or 0
@@ -197,9 +192,12 @@ def codex_line(db, line, state, cutoff):
         return
     if p.get('type') != 'token_count': return
     info = p.get('info') or {}
+    if not isinstance(info, dict): return
     total = info.get('total_token_usage') or {}; last = info.get('last_token_usage') or {}
+    if not isinstance(total, dict) or not isinstance(last, dict): return
     counter = total.get('total_tokens'); n = last.get('total_tokens')
     if type(counter) is not int or counter < 0: return
+    if last.get('input_tokens') == 0 and last.get('output_tokens') == 0 and n: return
     previous = state['previous']; state['previous'] = counter
     # Older saved offsets lack counter_turn. A repeat alone is insufficient
     # evidence to remove a request unless we observed both turns.
@@ -244,7 +242,7 @@ def claude_line(db, line, state, cutoff):
     if b'"usage"' not in line or b'"assistant"' not in line: return
     try: event = json.loads(line)
     except (ValueError, UnicodeDecodeError): return
-    if event.get('type') != 'assistant': return
+    if not isinstance(event,dict) or event.get('type') != 'assistant': return
     m = event.get('message')
     if not isinstance(m, dict) or not isinstance(m.get('usage'), dict): return
     model = m.get('model')
@@ -511,7 +509,7 @@ def main():
         print(json.dumps(run(lambda db: query(db, data.get('ledger'), data.get('params') or {}, now)))); return
     # Serialize index passes, including separate processes.
     with open(root / 'index.lock', 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        exclusive(lock)
         homes = data.get('claudeHomes') or ([data['claudeHome']] if data.get('claudeHome') else [])
         print(json.dumps(run(lambda db: index(db, Path(data['codexHome']), [Path(h) for h in homes], data.get('budget', 256 * 1024 * 1024), now,
             [Path(h) for h in data.get('extraHomes', [])], [Path(p) for p in data.get('openCodePaths', [])]))))

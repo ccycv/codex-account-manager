@@ -101,3 +101,16 @@ Each saved account now displays Resets + date/time directly below its quota usag
 ## Sidebar account plan
 
 Added a compact plan badge beside each account name, using the planType returned by the account identity endpoint. Formatting is shared with the detail header. Unknown plans show Plan N/A; no 20x tier is inferred from a Pro response. Plan badges remain visible with screenshot privacy. JavaScript syntax and plugin validation passed. Reloaded the user's open dashboard in Chrome and verified Pro appeared on all four sidebar cards.
+
+## Desktop 2.0 verification, 26 December 2026
+
+The screenshot in [the desktop guide](../README.md) shows synthetic accounts in a packaged Apple silicon window. The desktop test uses temporary homes for the recorder, client logs, discovery and window preferences.
+
+| Check | Result |
+| --- | --- |
+| `npm test` with the bundled Python runtime | 73 JavaScript and 50 Python tests passed, including profile matching, replay suppression, interrupted streams, historical attribution, pricing and switching safeguards. |
+| `SMOKE_APP=<executable> node desktop/smoke.cjs` | Animation, reduced motion, session focus, tool filters, privacy, discovery, restart and single-recorder checks passed. After two copies of a new request the count increased by one. Completing a turn reduced the active count from three to two. |
+| `SMOKE_FALLBACK=1 SMOKE_APP=<executable> node desktop/smoke.cjs` | The static render, session selector and detail window worked with WebGL unavailable. |
+| `codesign --verify --deep --strict` | Passed on the local ad hoc Mac build. |
+
+Testing did not perform a real account switch or change a subscription. Native Windows and Linux execution and Apple notarization remain outside this verification.

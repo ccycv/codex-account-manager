@@ -25,10 +25,10 @@ async function scanLocal(manager,budget){
     }catch{/* Unresolved identity remains unassigned; local counting continues. */}
   }
   return new Promise((resolve,reject)=>{
-    const child=spawn(process.env.CODEX_ACCOUNT_PYTHON||'python3',[path.join(__dirname,'local-tracker.py')],{stdio:['pipe','pipe','pipe']});
+    const child=spawn(process.env.CODEX_ACCOUNT_PYTHON||(process.platform==='win32'?'python':'python3'),[path.join(__dirname,'local-tracker.py')],{windowsHide:true,stdio:['pipe','pipe','pipe'],env:{...process.env,CODEX_ACCOUNT_NODE:process.execPath}});
     let out='';child.stdout.on('data',b=>out+=b);child.stderr.resume();
     child.on('error',()=>reject(new Error('Local tracking requires Python 3.')));
-    child.on('exit',code=>{if(code!==0)return reject(new Error('Local usage scan failed. Previously recorded counters are preserved.'));try{const result=JSON.parse(out);result.observedFingerprint=data.activeFingerprint;atomic(path.join(manager.root,'local-usage.json'),JSON.stringify(result));resolve(result);}catch{reject(new Error('Local usage scan returned invalid data.'));}});
+    child.on('close',code=>{if(code!==0)return reject(new Error('Local usage scan failed. Previously recorded counters are preserved.'));try{const result=JSON.parse(out);result.observedFingerprint=data.activeFingerprint;atomic(path.join(manager.root,'local-usage.json'),JSON.stringify(result));resolve(result);}catch{reject(new Error('Local usage scan returned invalid data.'));}});
     child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(data));
   });
 }

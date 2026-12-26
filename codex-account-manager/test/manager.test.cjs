@@ -31,7 +31,7 @@ test('saving persists refreshed active session and deduplicates the account',asy
   const {m,active}=fixture(t);active('a-old');const a=await m.saveCurrent('Personal');
   assert.equal(fs.readFileSync(m.activeAuth,'utf8'),'a-new');assert.equal(fs.readFileSync(m.auth(a.id),'utf8'),'a-new');
   await m.saveCurrent('Duplicate');assert.equal(m.publicState().accounts.length,1);
-  assert.equal(fs.statSync(m.auth(a.id)).mode&0o777,0o600);
+  if(process.platform!=='win32')assert.equal(fs.statSync(m.auth(a.id)).mode&0o777,0o600);
 });
 test('refresh saves rotating tokens for inactive accounts and never switches the active account',async t=>{
   const {m,active}=fixture(t);active('a-new');const a=await m.saveCurrent('A');active('b-new');const b=await m.saveCurrent('B');
@@ -180,4 +180,22 @@ test('regular connect and reconnect preserve browser mode on reopen; invalid mod
   assert.equal((await post('login/open',{})).status,200);
  }
  assert.equal(regular,4);assert.equal(privateCalls,0);
+});
+
+test('a different user in a shared workspace cannot replace the original saved login',async t=>{
+  const {m,root,active}=fixture(t);
+  active('a-new');
+  const first=await m.saveCurrent('First');
+  for(const [label,email] of [['Second','b@example.test'],['Repeat','B@example.test']]){
+    const home=path.join(root,label);atomic(path.join(home,'auth.json'),'b-new');
+    const login={id:'login-test',label,status:'waiting',home,rpc:{close:async()=>{},request:async method=>
+      method==='account/read'?{account:{type:'chatgpt',email}}:{accountId:'a'}}};
+    m.login=login;
+    await m.finishLogin(login,{success:true});
+    assert.equal(login.status,'complete');
+    assert.equal(m.db().accounts.length,2);
+    assert.equal(fs.readFileSync(m.auth(first.id),'utf8'),'a-new');
+    assert.equal(fs.readFileSync(m.activeAuth,'utf8'),'a-new');
+  }
+  assert.equal(m.match(m.db(),{identity:{email:'other@example.test'},usage:{accountId:'a'}}),null);
 });
