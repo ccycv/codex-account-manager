@@ -20,8 +20,31 @@ Select a row or one of the colored lights to inspect a session. The matching col
 
 - **Active** means an open Codex or EasyCLI turn with a signal in the last two minutes. Quiet turns can still be working. A delayed or failed scan clears active status. Claude Code and OpenCode appear as **Recent** because their usage records alone cannot establish that a task is running.
 - The last five minutes use 30 ten-second buckets. The feed updates roughly every five seconds as completed requests appear. Initial history imports in batches. **Active first**, **Total tokens**, the tool filter and animation preference survive a restart.
-- The reader considers up to 100 recent Codex/EasyCLI session files and 100 Claude Code/OpenCode sessions updated in the last seven days. Codex totals cover the imported session, which can span models and accounts. Its account label refers to the latest observed turn. Other tools show seven-day totals. Use **Usage** for totals across a complete time range.
+- The reader considers up to 100 recent Codex/EasyCLI session files and 100 Claude Code/OpenCode sessions updated in the last seven days. Codex totals cover the imported session, which can span models and accounts. The label identifies the latest available request or turn and can change within a session. Other tools show seven-day totals. Use **Usage** for totals across a complete time range.
 - Expand the scene or press Escape to restore it. Pause keeps counters updating. The animation respects reduced motion, stops offscreen and uses a static Blender render if WebGL is unavailable. Use Cmd or Ctrl with 1–4 to navigate, and Cmd or Ctrl with F to find an account.
+
+### Which account handled the request?
+
+Select **Live sessions → Account matching** to enable **T3**, **CLI Proxy** or both. These settings start off and are saved independently of **Discover accounts**. With the live view open, the recorder looks up enabled sources once per snapshot. Select a session name in the focus panel or the arrow at the end of its row to inspect the match.
+
+The app and CLI share these switches in your local manager folder. Run `node codex-account-manager/scripts/account-manager.cjs matching` to check them. Append `t3`, `proxy`, `both` or `off` to choose which sources are enabled.
+
+| Evidence | What the label means |
+| --- | --- |
+| Observed login or turn start | The recorder observed the same local Codex login on either side of the response time or turn start. A gap at turn start can be resolved by a later observed response. |
+| Last seen | An earlier request in this turn had an observed login within the last two minutes. The latest one is still unverified. |
+| Likely | One saved Codex account has a weekly reset within one second of the latest request’s reported reset. Both timestamps must be in the same seven-day window. This is an estimate. Refresh the account limits to update the saved reset dates. |
+| T3 | The rollout identifies T3 or its native thread ID and driver match the local T3 database. A thread creator and a dated T3 profile are separate clues because a provider can switch accounts. |
+| CLI Proxy match | One successful OAuth request matched the provider, model, input, cache reads and writes, output, reasoning and total tokens within two seconds of completion. This is a correlation. If one proxy record could serve two visible sessions, both stay unresolved. |
+| Unassigned, multiple matches or conflicting evidence | The login cannot be identified safely. A project, current login, email shared by several workspaces or a local Claude profile directory cannot establish a unique saved account. OpenCode records may lack identity information. |
+
+**Show accounts used · 7 days** in session details groups indexed calls and tokens by account for local Codex sessions and supported proxy sessions. Direct Codex history uses exact event IDs and timestamps from the login ledger. The recorder can fill a gap at turn start when it observed the same login on either side of the response. Conflicting observations stay unmatched. Proxy history uses the tool's indexed requests. Both lookups use recent response metadata when available because a long tool call can delay the token counter. Unresolved calls stay in **Unmatched**. The seven-day breakdown can lag the latest response or cover less time than the full session. Neither a live label nor this breakdown writes usage or changes account-wide totals.
+
+The T3 reader uses \`~/.t3/userdata/statev2.sqlite\` (or legacy \`state.sqlite\`) and authenticated profile metadata in \`~/.t3/caches\`. CLI Proxy matching uses the local EasyCLI \`com.cpa.gui/usage-records/usage.db\` database for Codex via EasyCLI and Claude Code. An absolute \`CODEX_ACCOUNT_PROXY_USAGE_DB\` path can point to another SQLite file with the same \`usage_events\` schema. Profile filenames alone cannot identify the account used for a request. The reader skips unavailable sources and never reads proxy login files or calls a proxy management API.
+
+If an older recorder is still running after an upgrade, restart the recorder before using matching. Closing the desktop window leaves the recorder running. A device restart followed by opening Account Manager also starts the updated recorder.
+
+[See a simulated session with requests served by two accounts](docs/session-accounts.png)
 
 ## Find and manage accounts
 

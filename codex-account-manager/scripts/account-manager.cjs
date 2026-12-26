@@ -66,6 +66,7 @@ async function main() {
     let r;
     if(command==='open') r=await openManager();
     else if(command==='web') r=await dashboard();
+    else if(command==='matching') r=require('./session-accounts.cjs').matchingCommand(new Manager(),args);
     else if(command==='list') r=new Manager().publicState();
     else if(command==='usage') r=await usage({range:args[0]||'24h',provider:args[1]||'all'});
     else if(command==='refresh') r=await new Manager().refresh(args[0]);
@@ -74,7 +75,7 @@ async function main() {
     else if(command==='remove') r=await api('remove',{id:args[0]});
     else if(command==='import-legacy') r=await new Manager().importLegacy();
     else if(command==='connect') r=await api('connect',{label:args.join(' ')});
-    else {console.log('Account Manager: open | web | list | usage [24h|7d|30d|90d] [all|codex|claude-code|easycli|opencode] | refresh [id] | save <name> | connect <name> | remove <id> | import-legacy');return;}
+    else {console.log('Account Manager: open | web | list | matching [off|t3|proxy|both] | usage [24h|7d|30d|90d] [all|codex|claude-code|easycli|opencode] | refresh [id] | save <name> | connect <name> | remove <id> | import-legacy');return;}
     console.log(JSON.stringify(r,null,2));return;
   }
   const lines=readline.createInterface({input:process.stdin});
@@ -82,7 +83,7 @@ async function main() {
     let m;try{m=JSON.parse(line);}catch{process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Invalid JSON'}})+'\n');continue;}
     if(m.id===undefined) continue;
     let response;
-    if(m.method==='initialize') response={protocolVersion:m.params?.protocolVersion||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'codex-account-manager',version:'2.0.0'}};
+    if(m.method==='initialize') response={protocolVersion:m.params?.protocolVersion||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'codex-account-manager',version:'2.1.0'}};
     else if(m.method==='ping') response={};
     else if(m.method==='tools/list') response={tools};
     else if(m.method==='tools/call') {

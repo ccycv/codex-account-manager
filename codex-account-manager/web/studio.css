@@ -99,6 +99,27 @@ progress.low::-moz-progress-bar {background:#f56c67}
 .studio-tool {width:32px;min-height:32px;border-radius:8px;color:#abbec5;padding:0;background:#11171b}
 .studio-tool .icon {width:16px;height:16px}
 .studio-tool[aria-pressed=true] {color:var(--green)}
+#account-matching {display:flex;align-items:center;gap:7px;min-height:32px;font-size:12px;padding:4px 10px;border-radius:8px;background:#11171b;color:#c3d3dc}
+#account-matching .icon {width:15px;height:15px}
+#account-matching.enabled .icon {color:var(--green)}
+#matching-dialog .source {padding:14px;gap:12px;margin:9px 0;font-weight:400}
+#matching-dialog .source b {font-size:14px}
+#matching-dialog .source small {line-height:1.45}
+#matching-dialog .scan-outcome {margin-top:7px}
+#matching-dialog .matching-note {margin:16px 0 0;color:var(--muted);font-size:12px;line-height:1.6}
+.account-evidence {padding:14px 16px;border:1px solid #26443c;border-radius:11px;background:#10201e;margin:16px 0}
+.account-evidence strong {color:#81ecc0;font-weight:560}
+.account-evidence.uncertain {background:#151e24;border-color:#2b3c47}
+.account-evidence.uncertain strong {color:#bdd3df}
+.account-evidence p {color:#bac9d0;font-size:13px;line-height:1.45;margin:6px 0 0}
+.account-evidence small {display:block;margin-top:8px;color:#99b1bc;line-height:1.5}
+.account-evidence button {font-size:12px;min-height:28px;padding:5px 10px;margin-top:10px}
+.proxy-history:has(dl) {margin-top:12px;padding-top:12px;border-top:1px solid #2b4147;font-size:12px}
+.proxy-history dl {display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:6px;margin:9px 0}
+.proxy-history dt {overflow-wrap:anywhere;color:#d4dde1}
+.proxy-history dd {margin:0;font-variant-numeric:tabular-nums;color:#abbbc3;text-align:right}
+@media(max-width:1110px) {#session-sync {display:none}}
+@media(max-width:860px) {#account-matching {width:32px;padding:0} #account-matching span+span {display:none}}
 .signal,.state-pill {gap:6px;white-space:nowrap}
 .signal {font-size:11px;font-weight:540;border:1px solid #354047;color:#a2b3be;padding:3px 9px;border-radius:20px}
 .signal::before,.state-pill::before {content:'';flex:none;width:6px;height:6px;background:currentColor;border-radius:50%}
@@ -212,6 +233,10 @@ dd {text-align:right;font-weight:520;margin:0;text-overflow:ellipsis;overflow:hi
 .live-table .pick-session,.session-detail {background:none;border:0;margin:0;padding:1px;width:100%;min-height:0}
 .live-table .pick-session {display:block;text-align:left;font-size:13px;font-weight:550}
 .pick-session small {font-weight:400}
+.live-table .session-caption {display:flex;gap:3px}
+.session-caption span:first-child {color:#bacbd5;flex:none;max-width:100%}
+.session-caption span+span {flex:auto;min-width:0}
+#info-content:has(.account-evidence) {padding-right:10px;scrollbar-width:thin}
 .session-detail {min-height:31px;color:#728b95}
 .session-detail:hover,.pick-session:hover {color:var(--green)}
 .session-detail .icon {width:14px}

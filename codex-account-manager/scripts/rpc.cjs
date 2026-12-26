@@ -72,7 +72,7 @@ class CodexRpc {
     });
   }
   async init() {
-    await this.request('initialize', {clientInfo:{name:'codex-account-manager',version:'2.0.0'},capabilities:{experimentalApi:true}});
+    await this.request('initialize', {clientInfo:{name:'codex-account-manager',version:'2.1.0'},capabilities:{experimentalApi:true}});
     this.child.stdin.write('{"method":"initialized"}\n');
     return this;
   }

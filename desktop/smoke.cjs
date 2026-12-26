@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
+const {DatabaseSync} = require('node:sqlite');
 const {setTimeout: wait} = require('node:timers/promises');
 const {normalizeUsage} = require('../codex-account-manager/scripts/manager.cjs');
 
@@ -13,6 +14,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-smoke-'));
 const root = path.join(tmp, 'vault');
 const home = path.join(tmp, '.codex');
 const proxy = path.join(tmp, 'oauth');
+const usageDB = path.join(tmp,'proxy-usage.db');
 const output = process.env.SMOKE_OUTPUT;
 const executablePath = process.env.SMOKE_APP;
 const now = Date.now();
@@ -33,14 +35,26 @@ function fixture() {
   });
   write(path.join(root, 'accounts.json'), {accounts,activeId:accounts[1].id});
   for (const suffix of ['', '_2']) {
-    write(path.join(tmp,'.t3/caches/codex'+suffix+'.json'), {driver:'codex',enabled:true,checkedAt:iso(-20),
+    write(path.join(tmp,'.t3/caches/codex'+suffix+'.json'), {driver:'codex',instanceId:'codex'+suffix,enabled:true,checkedAt:iso(-20),
       auth:{status:'authenticated',workspaceId:'user-1',email:'studio@example.test'}});
   }
   write(path.join(proxy,'codex-1234abcd-studio@example.test-pro.json'), 'never read');
   write(path.join(proxy,'codex-1234abcd-new@example.test-pro.json'), 'never read');
   write(path.join(proxy,'claude-1234abcd-studio@example.test.json'), 'never read');
+  fs.mkdirSync(path.join(tmp,'.t3/userdata'),{recursive:true});
+  const t3 = new DatabaseSync(path.join(tmp,'.t3/userdata/statev2.sqlite'));
+  t3.exec('CREATE TABLE orchestration_v2_projection_provider_threads(driver,provider_instance_id,payload_json)');
+  for (const [id,instance] of [['demo-1','codex_easycli'],['demo-2','codex_2']]) {
+    t3.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES('codex',?,?)")
+      .run(instance,JSON.stringify({nativeThreadRef:{nativeId:id,driver:'codex',strength:'strong'}}));
+  }
+  t3.close();
+  const records = new DatabaseSync(usageDB);
+  records.exec(`CREATE TABLE usage_events(id INTEGER PRIMARY KEY,provider,auth_type,failed,canceled,
+    timestamp_ms,latency_ms,source,model,input_tokens,output_tokens,cache_read_tokens,
+    cache_creation_tokens,reasoning_tokens,total_tokens)`);
   for (let i=0;i<8;i++) {
-    const provider = i===1 ? 'easycli' : 'openai';
+    const provider = [1,3].includes(i) ? 'easycli' : 'openai';
     const model = ['gpt-6.3-astra','gpt-5.6-sol','gpt-6-astra'][i%3];
     const title = ['Sync deployment notes','Audit account indexing','Build navigation shell','Prepare release checklist',
       'Fix date offsets','Tune query performance','Compile desktop bundle','Import archived records'][i];
@@ -48,7 +62,8 @@ function fixture() {
     const start = i<3 ? -310 : -450-i*100;
     const turn = 'turn-'+i;
     const add = (t,type,payload) => events.push(JSON.stringify({type,timestamp:iso(t),payload}));
-    add(start,'session_meta',{id:'demo-'+i,model_provider:provider,cwd:'/test/'+title});
+    add(start,'session_meta',{id:'demo-'+i,model_provider:provider,cwd:'/test/'+title,
+      creator_account_id:provider==='openai'?'user-3':null});
     add(start+1,'event_msg',{type:'task_started',turn_id:turn});
     add(start+2,'turn_context',{turn_id:turn,model,effort:['high','medium','xhigh'][i%3]});
     let total = 0;
@@ -58,17 +73,28 @@ function fixture() {
       const u = {input_tokens:input,cached_input_tokens:Math.floor(input*.7),output_tokens:n*238+420,
         reasoning_output_tokens:130,total_tokens:input+n*238+420};
       total += u.total_tokens;
-      add(start+22+n*10,'event_msg',{type:'token_count',info:{total_token_usage:{total_tokens:total},last_token_usage:u}});
+      const completed=start+22+n*10;
+      if (provider==='easycli') {
+        add(completed-5,'token_usage_record',{thread_id:'demo-'+i,turn_id:turn,usage:u,model,
+          thread_token_usage:{total_tokens:total}});
+        records.prepare("INSERT INTO usage_events VALUES (NULL,'codex','oauth',0,0,?,1000,?,?,?,?,?,0,?,?)")
+          .run(now+(completed-6)*1000, i===1?(n<10?'personal@example.test':'studio@example.test'):'external@example.test',model,
+            input,u.output_tokens,u.cached_input_tokens,u.reasoning_output_tokens,u.total_tokens);
+      }
+      const rate_limits=provider==='openai' && i!==7 ? {limit_id:'codex',
+        primary:{window_minutes:10080,resets_at:Math.floor(now/1000)+86400*((i%3)+1)}} : null;
+      add(completed,'event_msg',{type:'token_count',rate_limits,info:{total_token_usage:{total_tokens:total},last_token_usage:u}});
     }
     if (i>=3) add(start+300,'event_msg',{type:'task_complete',turn_id:turn});
-    const folder = i === 1 ? path.join(tmp,'.codex-easycli') : home;
+    const folder = provider==='easycli' ? path.join(tmp,'.codex-easycli') : home;
     write(path.join(folder, 'sessions', 'rollout-'+i+'.jsonl'), events.join('\n')+'\n');
   }
+  records.close();
 }
 
 async function start() {
   const env = {...process.env, HOME:tmp, USERPROFILE:tmp, CODEX_ACCOUNT_MANAGER_HOME:root, CODEX_HOME:home,
-    CODEX_ACCOUNT_PROXY_DIR:proxy, CODEX_ACCOUNT_CLAUDE_HOME:path.join(tmp,'.claude'),
+    CODEX_ACCOUNT_PROXY_DIR:proxy, CODEX_ACCOUNT_PROXY_USAGE_DB:usageDB, CODEX_ACCOUNT_CLAUDE_HOME:path.join(tmp,'.claude'),
     CODEX_ACCOUNT_BINARY:path.join(tmp,'no-codex'), APPDATA:path.join(tmp,'appdata'),
     XDG_CONFIG_HOME:path.join(tmp, 'config'), XDG_DATA_HOME:path.join(tmp,'share')};
   delete env.ELECTRON_RUN_AS_NODE;
@@ -114,10 +140,62 @@ async function smoke() {
     await page.waitForSelector('#session-rows tr.active');
     await page.waitForSelector('#scene.ready, #scene[data-fallback]');
     await wait(450);
-    await capture('live');
     const read = selector => page.locator(selector).textContent();
     assert.equal(await read('#active-now'), '3');
     assert.equal(await page.locator('.live-table tbody tr').count(),8);
+    const before = await read('#session-metrics');
+    assert.match(await read('#session-rows'),/Unassigned · EasyCLI/);
+    await page.click('#account-matching');
+    assert.equal(await page.locator('#match-t3').isChecked(),false);
+    assert.equal(await page.locator('#match-proxy').isChecked(),false);
+    await page.check('#match-t3');
+    await page.waitForSelector('#match-status-t3:has-text("2 threads linked")');
+    assert.match(await read('#session-rows'),/Unassigned · T3 → EasyCLI/);
+    await page.check('#match-proxy');
+    await page.waitForSelector('#match-status-proxy:has-text("2 requests linked")');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'session-matching.json'))),{t3:true,proxy:true});
+    assert.equal(await read('#session-metrics'),before);
+    await capture('matching');
+    await page.click('#matching-done');
+    assert.match(await read('#session-rows'),/Account 2 · T3 → EasyCLI/);
+    assert.match(await read('#session-rows'),/Likely Account 3 · T3 → Codex/);
+    assert.match(await read('#session-rows'),/Proxy profile 1 · EasyCLI/);
+    assert(!/example\.test/.test(await page.locator('#sessions-view').innerHTML()));
+    await page.click('tr:has-text("Likely Account 3"):has-text("T3") .session-detail');
+    assert.match(await read('.account-evidence'),/weekly reset/);
+    assert.match(await read('.account-evidence'),/Thread created by Account 4/);
+    assert.match(await read('.account-evidence'),/T3 profile at last check · Account 2/);
+    assert(!/example\.test/.test(await read('#info-content')));
+    await capture('evidence');
+    await page.click('#info-close');
+    await page.click('tr:has-text("Account 2 · T3 → EasyCLI") .session-detail');
+    assert.match(await read('.account-evidence'),/CLI Proxy match/);
+    await page.click('.proxy-history button');
+    await page.waitForSelector('.proxy-history dl');
+    const history=await read('.proxy-history');
+    assert.match(history,/Account 1/);
+    assert.match(history,/Account 2/);
+    assert.match(history,/22 of 22 calls matched/);
+    assert(!/example\.test/.test(history));
+    await capture('proxy-history');
+    await page.click('#info-close');
+    await page.click('tr:has-text("Likely Account 1 · Codex") .session-detail');
+    await page.click('.proxy-history button');
+    await page.waitForSelector('.proxy-history dl');
+    assert.match(await read('.proxy-history'),/0 of 22 calls matched/);
+    assert.match(await read('.proxy-history'),/Unmatched/);
+    await page.click('#info-close');
+    await page.click('#account-matching');
+    await page.uncheck('#match-proxy');
+    await page.waitForSelector('#match-status-t3:has-text("2 threads linked")');
+    assert(!/Proxy profile|Account 2 · T3 → EasyCLI/.test(await read('#session-rows')));
+    assert.equal(await page.evaluate(async () => (await fetch('/api/sessions?history=demo-1')).status), 400);
+    assert.equal(await page.evaluate(async () => (await fetch('/api/sessions?matching=1&proxy=1&history=demo-1')).status), 400);
+    await page.check('#match-proxy');
+    await page.waitForSelector('#match-status-proxy:has-text("2 requests linked")');
+    await page.click('#matching-done');
+    await capture('live');
+    console.log('T3 and CLI Proxy opt-in, independent matches, screenshot privacy and unchanged totals passed.');
     if (process.env.SMOKE_FALLBACK) {
       assert.equal(await page.locator('#scene[data-fallback] img').isVisible(), true);
       assert.equal(await page.locator('#live-pause').isVisible(), false);
@@ -140,6 +218,9 @@ async function smoke() {
     assert(!early.equals(await frame()), 'Station should animate');
     await page.emulateMedia({reducedMotion:'reduce'});
     await page.waitForFunction(()=>document.querySelector('#live-pause').disabled);
+    // Let the compositor present the last GPU frame queued before the media
+    // query switched. The following two captures must then match exactly.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const still = await frame();
     await wait(240);
     assert(still.equals(await frame()), 'Reduced motion must hold the scene still');
@@ -172,6 +253,8 @@ async function smoke() {
     await wait(350);
     await capture('compact');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert(await page.locator('.session-caption span:first-child').evaluateAll(nodes =>
+      nodes.every(el => el.scrollWidth <= el.clientWidth)));
     await resize(1360,890);
     await page.click('#live-pause');
     await page.click('#sort-tokens');
@@ -199,6 +282,8 @@ async function smoke() {
     await page.waitForFunction(() => /[0-9]/.test(document.querySelector('#u-total').textContent));
     await capture('usage');
     await page.click('#live-nav');
+    await page.waitForSelector('tr:has-text("Studio · T3 → EasyCLI")');
+    assert.match(await read('#session-rows'),/external@example\.test/);
     await page.click('#sort-active');
     await page.click('#live-pause');
     await wait(400);
@@ -228,6 +313,10 @@ async function smoke() {
     assert.equal(await next.locator('#sort-tokens').getAttribute('aria-pressed'),'true');
     assert.equal(await next.locator('#live-pause').getAttribute('aria-pressed'),'true');
     assert.equal(await next.locator('#privacy').getAttribute('aria-pressed'),'true');
+    await next.waitForSelector('tr:has-text("Account 2 · T3 → EasyCLI")');
+    assert.equal(await next.locator('#match-proxy').isChecked(),true);
+    assert.equal(await next.locator('#match-t3').isChecked(),true);
+    assert(!/example\.test/.test(await next.locator('#sessions-view').innerHTML()));
     assert.equal(JSON.parse(fs.readFileSync(path.join(root,'dashboard.json'))).pid, d.pid);
     assert.deepEqual(failures, []);
     console.log('Desktop checks passed. Single recorder, 3 active, 8 total, 5 profile references grouped into 3 identities.');

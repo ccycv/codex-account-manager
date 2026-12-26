@@ -62,8 +62,13 @@ async function scan(source, directories) {
             const filePath = path.join(dir, file.name);
             const stat = await fs.lstat(filePath);
             if (!stat.isFile() || stat.size > 512 * 1024) { unreadable++; continue; }
-            const profile = t3Profile(JSON.parse(await fs.readFile(filePath, 'utf8')));
-            if (profile) profiles.push(profile);
+            const data = JSON.parse(await fs.readFile(filePath, 'utf8'));
+            const profile = t3Profile(data);
+            // Only a matching embedded instance ID can link this cache to a T3 thread.
+            if (profile) {
+              if (data.instanceId === file.name.slice(0, -5)) profile.instance = data.instanceId;
+              profiles.push(profile);
+            }
           } catch { unreadable++; }
         }
       }
@@ -120,4 +125,4 @@ async function discover(sources, accounts, paths = sourcePaths()) {
   return {sources: summaries, accounts: reconcile(profiles, accounts), scannedAt: Date.now()};
 }
 
-module.exports = {sourcePaths, proxyProfile, t3Profile, reconcile, discover};
+module.exports = {sourcePaths, proxyProfile, t3Profile, reconcile, discover, scan, emailKey};
